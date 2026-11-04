@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; font-src 'self'; style-src 'self'; script-src 'self'">
+  <title>Alegacy</title>
+  <link rel="stylesheet" href="../node_modules/@fontsource/cormorant-garamond/cyrillic-600.css">
+  <link rel="stylesheet" href="../node_modules/@fontsource/cormorant-garamond/latin-600.css">
+  <link rel="stylesheet" href="../node_modules/@fontsource/cormorant-garamond/cyrillic-700.css">
+  <link rel="stylesheet" href="../node_modules/@fontsource/cormorant-garamond/latin-700.css">
+  <link rel="stylesheet" href="../node_modules/@fontsource/alegreya-sans/cyrillic-400.css">
+  <link rel="stylesheet" href="../node_modules/@fontsource/alegreya-sans/latin-400.css">
+  <link rel="stylesheet" href="../node_modules/@fontsource/alegreya-sans/cyrillic-500.css">
+  <link rel="stylesheet" href="../node_modules/@fontsource/alegreya-sans/latin-500.css">
+  <link rel="stylesheet" href="../node_modules/@fontsource/alegreya-sans/cyrillic-700.css">
+  <link rel="stylesheet" href="../node_modules/@fontsource/alegreya-sans/latin-700.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-page="home">
+  <div class="backdrop" aria-hidden="true">
+    <img class="backdrop-img" src="../header.png" alt="">
+    <div class="backdrop-shade"></div>
+    <div class="embers"></div>
+  </div>
+
+  <header class="titlebar">
+    <div class="brand">
+      <img src="../logo.png" alt="" class="brand-mark">
+      <span class="brand-name">Alegacy</span>
+    </div>
+
+    <nav class="nav" aria-label="Разделы">
+      <button class="nav-link" data-target="home" aria-current="page">Главная</button>
+      <button class="nav-link" data-target="news">Новости</button>
+      <button class="nav-link" data-target="cosmetics">Косметика</button>
+      <button class="nav-link" data-target="settings">Настройки</button>
+    </nav>
+
+    <div class="titlebar-right">
+      <div class="wallet" title="Ваш баланс рун">
+        <svg class="rune-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1 14 8 8 15 2 8Z M8 4.5v7 M8 7l2.2-2.2 M8 9.5 5.8 7.3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+        <span id="wallet-amount">2 350</span>
+      </div>
+      <div class="profile">
+        <span class="avatar" aria-hidden="true">N</span>
+        <span class="profile-name">Nightshade</span>
+      </div>
+      <div class="window-controls">
+        <button class="wc" id="wc-min" aria-label="Свернуть"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button>
+        <button class="wc" id="wc-max" aria-label="Развернуть"><svg viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7"/></svg></button>
+        <button class="wc wc-close" id="wc-close" aria-label="Закрыть"><svg viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="pages">
+    <!-- Главная -->
+    <section class="page page-home" id="page-home" data-page="home">
+      <div class="home-hero">
+        <img src="../logo.png" alt="Alegacy" class="home-logo">
+        <p class="home-tagline">MMORPG-сервер в жанре dark fantasy</p>
+        <p class="home-lede">Пробуди руны, развивай фракцию и участвуй в событиях: схватках с боссами, квестах и осадах.</p>
+      </div>
+
+      <aside class="home-news" aria-label="Последние новости">
+        <div class="home-news-head">
+          <h2>Последние новости</h2>
+          <button class="link-btn" data-target="news">Все новости</button>
+        </div>
+        <ul id="home-news-list" class="home-news-list"></ul>
+      </aside>
+    </section>
+
+    <!-- Новости -->
+    <section class="page page-news" id="page-news" data-page="news" hidden>
+      <div class="news-layout">
+        <div class="news-index">
+          <h1 class="page-title">Новости</h1>
+          <div class="chips" id="news-filters" role="toolbar" aria-label="Фильтр новостей"></div>
+          <ul class="news-list" id="news-list"></ul>
+        </div>
+        <article class="news-article" id="news-article" tabindex="-1"></article>
+      </div>
+    </section>
+
+    <!-- Косметика -->
+    <section class="page page-cosmetics" id="page-cosmetics" data-page="cosmetics" hidden>
+      <div class="shop-layout">
+        <div class="shop-main">
+          <div class="shop-head">
+            <h1 class="page-title">Косметика</h1>
+            <div class="shop-controls">
+              <div class="chips" id="shop-filters" role="toolbar" aria-label="Категории"></div>
+              <label class="select-wrap">
+                <span class="sr-only">Сортировка</span>
+                <select id="shop-sort" class="select">
+                  <option value="rarity">Сначала редкие</option>
+                  <option value="price-asc">Сначала дешёвые</option>
+                  <option value="price-desc">Сначала дорогие</option>
+                  <option value="name">По названию</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="shop-grid" id="shop-grid"></div>
+        </div>
+
+        <aside class="shop-detail" id="shop-detail" aria-live="polite"></aside>
+      </div>
+    </section>
+
+    <!-- Настройки -->
+    <section class="page page-settings" id="page-settings" data-page="settings" hidden>
+      <div class="settings-wrap">
+        <h1 class="page-title">Настройки</h1>
+
+        <section class="settings-group">
+          <h2>Игра</h2>
+
+          <div class="setting">
+            <div class="setting-text">
+              <span class="setting-label">Папка с игрой</span>
+              <span class="setting-hint path" id="settings-path"></span>
+            </div>
+            <button class="btn btn-ghost" id="settings-change-path">Изменить папку</button>
+          </div>
+
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="ram">Выделенная память</label>
+              <span class="setting-hint">Рекомендуем не больше половины памяти компьютера</span>
+            </div>
+            <div class="range-wrap">
+              <input type="range" id="ram" min="2" max="16" step="1" value="6">
+              <output for="ram" id="ram-out">6 ГБ</output>
+            </div>
+          </div>
+
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="resolution">Разрешение окна</label>
+            </div>
+            <label class="select-wrap">
+              <select id="resolution" class="select">
+                <option>1280 × 720</option>
+                <option selected>1920 × 1080</option>
+                <option>2560 × 1440</option>
+                <option>3840 × 2160</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="fullscreen">Полноэкранный режим</label>
+            </div>
+            <input type="checkbox" class="toggle" id="fullscreen" checked>
+          </div>
+
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="jvm-args">Параметры запуска</label>
+              <span class="setting-hint">Для опытных игроков. Оставьте пустым, если не уверены.</span>
+            </div>
+            <input type="text" class="input" id="jvm-args" placeholder="--tracelog" spellcheck="false">
+          </div>
+        </section>
+
+        <section class="settings-group">
+          <h2>Лаунчер</h2>
+
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="language">Язык</label>
+            </div>
+            <label class="select-wrap">
+              <select id="language" class="select">
+                <option value="ru" selected>Русский</option>
+                <option value="en">English</option>
+                <option value="uk">Українська</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="hide-on-launch">Сворачивать лаунчер после запуска игры</label>
+            </div>
+            <input type="checkbox" class="toggle" id="hide-on-launch" checked>
+          </div>
+
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="auto-update">Скачивать обновления автоматически</label>
+            </div>
+            <input type="checkbox" class="toggle" id="auto-update" checked>
+          </div>
+
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="embers">Тлеющие искры на фоне</label>
+            </div>
+            <input type="checkbox" class="toggle" id="embers" checked>
+          </div>
+        </section>
+
+        <section class="settings-group">
+          <h2>Клиент</h2>
+
+          <div class="setting">
+            <div class="setting-text">
+              <span class="setting-label">Версия игры</span>
+              <span class="setting-hint" id="settings-version"></span>
+            </div>
+            <button class="btn btn-ghost" id="check-updates">Проверить обновления</button>
+          </div>
+
+          <div class="setting">
+            <div class="setting-text">
+              <span class="setting-label">Проверить файлы игры</span>
+              <span class="setting-hint">Поможет, если игра вылетает при запуске</span>
+            </div>
+            <button class="btn btn-ghost" id="verify-files">Проверить файлы</button>
+          </div>
+
+          <div class="setting">
+            <div class="setting-text">
+              <span class="setting-label">Удалить игру</span>
+              <span class="setting-hint">Персонажи хранятся на сервере и не пропадут</span>
+            </div>
+            <button class="btn btn-danger" id="uninstall">Удалить</button>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <!-- Панель запуска -->
+  <footer class="dock">
+    <div class="dock-server">
+      <span class="status-dot" aria-hidden="true"></span>
+      <div>
+        <div class="dock-server-name">Сервер «Пристань»</div>
+        <div class="dock-server-meta"><span id="online-count">142</span> игрока онлайн</div>
+      </div>
+    </div>
+
+    <div class="dock-progress" id="dock-progress" hidden>
+      <div class="dock-progress-row">
+        <span id="progress-label">Загрузка файлов</span>
+        <span id="progress-meta"></span>
+      </div>
+      <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+    </div>
+
+    <div class="dock-info" id="dock-info">
+      <span class="dock-info-label" id="dock-info-label"></span>
+      <span class="dock-info-value" id="dock-info-value"></span>
+    </div>
+
+    <div class="dock-actions">
+      <button class="btn btn-ghost btn-icon" id="dock-pause" hidden aria-label="Пауза">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3v10M11 3v10"/></svg>
+      </button>
+      <button class="play" id="play-btn">
+        <span class="play-fill" id="play-fill"></span>
+        <span class="play-label" id="play-label">Установить</span>
+      </button>
+    </div>
+  </footer>
+
+  <!-- Установка -->
+  <dialog class="modal" id="install-modal" aria-labelledby="install-title">
+    <form method="dialog" class="modal-body">
+      <h2 id="install-title">Установка Alegacy</h2>
+      <p class="modal-text">Выберите, куда скачать игру. Понадобится около 2,4 ГБ свободного места.</p>
+
+      <label class="field-label" for="install-path">Папка установки</label>
+      <div class="path-picker">
+        <input type="text" class="input" id="install-path" spellcheck="false">
+        <button type="button" class="btn btn-ghost" id="install-browse">Обзор</button>
+      </div>
+
+      <label class="check">
+        <input type="checkbox" id="install-shortcut" checked>
+        <span>Создать ярлык на рабочем столе</span>
+      </label>
+
+      <div class="modal-actions">
+        <button type="submit" value="cancel" class="btn btn-ghost">Отмена</button>
+        <button type="submit" value="install" class="btn btn-primary" id="install-confirm">Установить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Покупка -->
+  <dialog class="modal" id="buy-modal" aria-labelledby="buy-title">
+    <form method="dialog" class="modal-body modal-buy">
+      <img id="buy-img" alt="" class="buy-img">
+      <h2 id="buy-title"></h2>
+      <p class="modal-text" id="buy-text"></p>
+      <div class="modal-actions">
+        <button type="submit" value="cancel" class="btn btn-ghost">Отмена</button>
+        <button type="submit" value="buy" class="btn btn-primary" id="buy-confirm">Купить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Подтверждение -->
+  <dialog class="modal" id="confirm-modal" aria-labelledby="confirm-title">
+    <form method="dialog" class="modal-body">
+      <h2 id="confirm-title"></h2>
+      <p class="modal-text" id="confirm-text"></p>
+      <div class="modal-actions">
+        <button type="submit" value="cancel" class="btn btn-ghost">Отмена</button>
+        <button type="submit" value="ok" class="btn btn-primary" id="confirm-ok"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
