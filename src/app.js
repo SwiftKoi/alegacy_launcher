@@ -847,6 +847,28 @@ $('#mods-list').addEventListener('click', async (e) => {
   if (ok) userModsAction('remove_user_mod', { file: row.dataset.modFile, scope: row.dataset.modScope });
 });
 
+/* ---------- Обновление лаунчера ---------- */
+
+async function checkUpdate() {
+  const version = await invoke('check_update').catch(() => null);
+  if (!version) return;
+  const btn = $('#update-btn');
+  btn.textContent = 'Обновить';
+  btn.title = `Новая версия ${version}`;
+  btn.hidden = false;
+}
+
+$('#update-btn').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    await invoke('install_update');
+  } catch (error) {
+    toast(error.message || String(error));
+    btn.disabled = false;
+  }
+});
+
 /* ---------- Старт ---------- */
 
 window.__TAURI__.app.getVersion().then((version) => {
@@ -865,4 +887,6 @@ invoke('get_state').then((view) => {
   apply(view);
   refreshPing();
   setInterval(refreshPing, 30000);
+  checkUpdate();
+  setInterval(checkUpdate, 4 * 60 * 60 * 1000);
 });

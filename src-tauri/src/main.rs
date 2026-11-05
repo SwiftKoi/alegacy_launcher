@@ -10,6 +10,7 @@ mod ping;
 mod profile;
 mod screenshots;
 mod settings;
+mod updates;
 mod usermods;
 
 use serde::{Deserialize, Serialize};
@@ -128,6 +129,8 @@ struct GameExited {
 struct AppState {
     settings: Mutex<Settings>,
     servers: Vec<ServerConfig>,
+    checking_update: AtomicBool,
+    ready_update: Mutex<Option<updates::Ready>>,
     running: Mutex<Option<String>>,
     /// Версию узнаём запуском игры, поэтому запоминаем её для текущей папки.
     version: Mutex<Option<(String, Option<String>)>>,
@@ -256,6 +259,48 @@ struct ClientSettingsView {
 struct UserModsView {
     mods: Vec<usermods::UserMod>,
     scopes: Vec<(String, String)>,
+}
+
+/// Сбой сети или подписи не мешает играть: лаунчер просто остаётся на своей версии.
+#[tauri::command]
+async fn check_update(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, AppError> {
+    if cfg!(debug_assertions) {
+        return Ok(None);
+    }
+    if let Some((update, _)) = state.ready_update.lock().unwrap().as_ref() {
+        return Ok(Some(update.version.clone()));
+    }
+    if state.checking_update.swap(true, Ordering::SeqCst) {
+        return Ok(None);
+    }
+    let result = updates::fetch(&app).await;
+    state.checking_update.store(false, Ordering::SeqCst);
+    match result {
+        Ok(Some(ready)) => {
+            let version = ready.0.version.clone();
+            *state.ready_update.lock().unwrap() = Some(ready);
+            Ok(Some(version))
+        }
+        Ok(None) => Ok(None),
+        Err(error) => {
+            eprintln!("обновление лаунчера: {error}");
+            Ok(None)
+        }
+    }
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
+    require_game_closed(&state)?;
+    let ready = state.ready_update.lock().unwrap().take();
+    let Some((update, bytes)) = ready else {
+        return Err(AppError::new("no_update", "Обновление не найдено"));
+    };
+    if let Err(error) = update.install(&bytes) {
+        *state.ready_update.lock().unwrap() = Some((update, bytes));
+        return Err(AppError::new("update_failed", error.to_string()));
+    }
+    app.restart()
 }
 
 #[tauri::command]
@@ -636,13 +681,16 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .manage(AppState { settings: Mutex::new(settings), servers, running: Mutex::new(None), version: Mutex::new(None), syncing_mods: AtomicBool::new(false) })
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(AppState { settings: Mutex::new(settings), servers, checking_update: AtomicBool::new(false), ready_update: Mutex::new(None), running: Mutex::new(None), version: Mutex::new(None), syncing_mods: AtomicBool::new(false) })
         .invoke_handler(tauri::generate_handler![
             get_state,
             choose_game_folder,
             select_server,
             update_settings,
             ping_servers,
+            check_update,
+            install_update,
             list_screenshots,
             screenshot_thumbnail,
             delete_screenshot,

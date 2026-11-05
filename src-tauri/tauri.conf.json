@@ -40,6 +40,18 @@
     "icon": [
       "icons/icon.png",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY1MDlCRDJDMjQ4NjE4NkQKUldSdEdJWWtMTDBKWlNoK0VoeWljMFFuL1J1Z0pmS3laTUlpWmZqWW05dVEwWmtIM3ZMMnQyZy8K",
+      "endpoints": [
+        "https://alegacy.online/launcher/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

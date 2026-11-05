@@ -1455,8 +1455,26 @@ input[type="range"]::-webkit-slider-thumb {
 
 .btn-danger:hover { background: var(--blood-hi); }
 
+.brand-name { white-space: nowrap; }
+
 .brand-version {
   color: var(--dust);
   font-family: var(--font-body);
   font-size: 0.6em;
 }
+
+.update-btn {
+  margin-left: 4px;
+  white-space: nowrap;
+  padding: 3px 10px;
+  border: 1px solid var(--ember);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ember);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.update-btn:hover { background: rgba(240, 138, 82, 0.14); }
+.update-btn:disabled { opacity: 0.6; cursor: default; }

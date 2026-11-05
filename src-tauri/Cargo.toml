@@ -20,6 +20,7 @@ sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-updater = "2"
 ureq = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
