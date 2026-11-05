@@ -10,6 +10,8 @@ mod ping;
 mod profile;
 mod screenshots;
 mod settings;
+mod siteview;
+mod status;
 mod updates;
 mod usermods;
 
@@ -26,7 +28,7 @@ use std::{
     thread,
     time::Instant,
 };
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -44,6 +46,9 @@ struct ServerConfig {
     proxy_address: Option<String>,
     #[serde(default)]
     mods_archive: Option<String>,
+    /// Есть в общем списке серверов Vintage Story, поэтому видно его онлайн.
+    #[serde(default)]
+    listed: bool,
     restricted: bool,
 }
 
@@ -58,6 +63,14 @@ struct ServerView {
     restricted: bool,
     access: bool,
     has_password: bool,
+}
+
+#[derive(Serialize)]
+struct StatusView {
+    id: String,
+    online: bool,
+    players: Option<u32>,
+    max: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -551,12 +564,72 @@ async fn fetch_news() -> Result<news::NewsView, AppError> {
 }
 
 #[tauri::command]
+async fn fetch_wiki_index() -> Result<serde_json::Value, AppError> {
+    site_data(news::wiki_index).await
+}
+
+#[tauri::command]
+async fn fetch_wiki_page(slug: String) -> Result<serde_json::Value, AppError> {
+    site_data(move || news::wiki_page(&slug)).await
+}
+
+#[tauri::command]
+async fn fetch_rules() -> Result<String, AppError> {
+    site_data(news::rules_page).await
+}
+
+async fn site_data<T: Send + 'static>(load: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, AppError> {
+    tauri::async_runtime::spawn_blocking(load)
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result)
+        .map_err(|message| AppError::new("site_unavailable", message))
+}
+
+#[tauri::command]
 async fn fetch_article(id: u32) -> Result<serde_json::Value, AppError> {
     tauri::async_runtime::spawn_blocking(move || news::article(id))
         .await
         .map_err(|error| error.to_string())
         .and_then(|result| result)
         .map_err(|message| AppError::new("article_unavailable", message))
+}
+
+#[tauri::command]
+async fn server_status(state: State<'_, AppState>) -> Result<Vec<StatusView>, AppError> {
+    let settings = Settings { use_proxy: false, ..state.settings.lock().unwrap().clone() };
+    let targets: Vec<(String, String, bool)> = state
+        .servers
+        .iter()
+        .map(|server| (server.id.clone(), resolved_address(server, &settings), server.listed))
+        .filter(|(_, address, _)| !address.is_empty())
+        .collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Без общего списка онлайн игрового сервера неизвестен, но тестовый всё равно можно спросить напрямую.
+        let list = targets.iter().any(|(_, _, listed)| *listed).then(status::fetch).and_then(Result::ok);
+        targets
+            .into_iter()
+            .filter_map(|(id, address, listed)| {
+                if !listed {
+                    return Some(StatusView { online: status::probe(&address), id, players: None, max: None });
+                }
+                let online = list.as_ref()?.find(&address);
+                Some(StatusView { id, online: online.is_some(), players: online.map(|o| o.players), max: online.map(|o| o.max) })
+            })
+            .collect()
+    })
+    .await
+    .map_err(|error| AppError::new("status", error.to_string()))
+}
+
+#[tauri::command]
+async fn map_embed_url() -> Result<Option<String>, AppError> {
+    site_data(news::map_embed_url).await
+}
+
+#[tauri::command]
+async fn open_map(app: AppHandle) -> Result<(), AppError> {
+    siteview::open_map(&app).map_err(message_error("site_window"))
 }
 
 #[tauri::command]
@@ -689,6 +762,9 @@ fn main() {
             select_server,
             update_settings,
             ping_servers,
+            server_status,
+            map_embed_url,
+            open_map,
             check_update,
             install_update,
             list_screenshots,
@@ -704,10 +780,19 @@ fn main() {
             sync_mods,
             fetch_news,
             fetch_article,
+            fetch_wiki_index,
+            fetch_wiki_page,
+            fetch_rules,
             open_url,
             set_server_password,
             launch
         ])
+        // Окно карты не должно держать лаунчер открытым после закрытия главного окна.
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {
+                window.app_handle().exit(0);
+            }
+        })
         .run(tauri::generate_context!())
         .expect("не удалось запустить лаунчер");
 }

@@ -22,7 +22,9 @@
     <nav class="nav" aria-label="Разделы">
       <button class="nav-link" data-target="home" aria-current="page">Главная</button>
       <button class="nav-link" data-target="news">Новости</button>
-      <button class="nav-link" data-target="cosmetics">Косметика</button>
+      <button class="nav-link" data-target="wiki">Вики</button>
+      <button class="nav-link" id="open-map">Карта</button>
+      <button class="nav-link" data-target="rules">Правила</button>
       <button class="nav-link" data-target="screenshots">Скриншоты</button>
       <button class="nav-link" data-target="mods">Моды</button>
       <button class="nav-link" data-target="settings">Настройки</button>
@@ -151,6 +153,34 @@
       </div>
     </section>
 
+    <!-- Вики -->
+    <section class="page page-news" id="page-wiki" data-page="wiki" hidden>
+      <div class="news-layout">
+        <div class="news-index">
+          <h1 class="page-title">Вики</h1>
+          <input class="input" id="wiki-search" type="search" placeholder="Поиск статьи" aria-label="Поиск статьи">
+          <nav class="wiki-tree" id="wiki-tree" aria-label="Статьи вики"></nav>
+        </div>
+        <article class="news-article" id="wiki-article" tabindex="-1"></article>
+      </div>
+    </section>
+
+    <!-- Правила -->
+    <section class="page page-map" data-page="map" hidden>
+      <iframe class="map-frame" id="map-frame" title="Карта мира" sandbox="allow-scripts allow-same-origin"></iframe>
+    </section>
+
+    <section class="page page-news" id="page-rules" data-page="rules" hidden>
+      <div class="news-layout">
+        <div class="news-index">
+          <h1 class="page-title">Правила</h1>
+          <ul class="news-list" id="rules-list"></ul>
+        </div>
+        <article class="news-article" id="rules-article" tabindex="-1"></article>
+      </div>
+    </section>
+
+
     <section class="page page-screenshots" id="page-screenshots" data-page="screenshots" hidden>
       <div class="page-head">
         <h1 class="page-title">Скриншоты</h1>
@@ -180,7 +210,7 @@
   <footer class="dock">
     <div class="server-switch" id="server-switch">
       <button class="server-toggle" id="server-toggle" aria-haspopup="listbox" aria-expanded="false" aria-controls="server-menu">
-        <span class="server-toggle-label">Сервер <span id="current-ping"></span></span>
+        <span class="server-toggle-label">Сервер <span id="current-ping"></span> <span id="current-online"></span></span>
         <span class="server-toggle-row">
           <span id="server-current"></span>
           <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 7.5 6 4l3.5 3.5"/></svg>

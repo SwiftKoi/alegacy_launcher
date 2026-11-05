@@ -48,6 +48,8 @@ function showPage(name) {
     else b.removeAttribute('aria-current');
   });
   if (name === 'news') renderArticle();
+  if (name === 'wiki') loadWiki();
+  if (name === 'rules') loadRules();
   if (name === 'screenshots') refreshScreenshots();
   if (name === 'mods') refreshUserMods();
   if (name === 'settings' && settingsTab === 'game') refreshGameSettings();
@@ -161,7 +163,7 @@ function renderNewsList() {
 }
 
 /* Текст статьи приходит как HTML. В окно попадают только известные теги и проверенные ссылки. */
-const ARTICLE_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'UL', 'OL', 'LI', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'BLOCKQUOTE', 'CODE', 'PRE', 'BR', 'HR', 'A', 'IMG']);
+const ARTICLE_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'UL', 'OL', 'LI', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'BLOCKQUOTE', 'CODE', 'PRE', 'BR', 'HR', 'A', 'IMG', 'DIV', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD']);
 const ARTICLE_DROPPED = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'FORM', 'VIDEO', 'AUDIO']);
 
 function articleImageUrl(src) {
@@ -289,18 +291,27 @@ $('#news-filters').addEventListener('click', (e) => {
   renderNewsList();
 });
 
-$('#news-article').addEventListener('click', (e) => {
+function onArticleClick(e) {
   const link = e.target.closest('a');
   if (!link) return;
   e.preventDefault();
   if (!link.href) return;
+  const wiki = link.href.match(/\/wiki\/\?c=[^&]*&p=([^&#]+)/);
+  if (wiki && !link.classList.contains('article-site-link')) {
+    openWikiPage(decodeURIComponent(wiki[1]));
+    return;
+  }
   const known = link.href.match(/\/articles\/view\/(\d+)/);
   if (known && findNews(known[1]) && !link.classList.contains('article-site-link')) {
     openNews(known[1]);
     return;
   }
   invoke('open_url', { url: link.href }).catch((error) => toast(error.message || String(error)));
-});
+}
+
+$('#news-article').addEventListener('click', onArticleClick);
+$('#wiki-article').addEventListener('click', onArticleClick);
+$('#rules-article').addEventListener('click', onArticleClick);
 
 /* ---------- Косметика: пока только витрина, покупки появятся вместе с рунами ---------- */
 
@@ -386,7 +397,7 @@ function serverRoutes(server) {
 function routeMeta({ server, proxy, address }) {
   if (!server.access) return `${LOCK_SVG}Нет доступа`;
   if (!address) return 'Адрес не задан';
-  return `${escapeHtml(address)}<span data-ping="${escapeHtml(server.id)}" data-route="${proxy ? 'proxy' : 'direct'}"></span>`;
+  return `${escapeHtml(address)}<span data-ping="${escapeHtml(server.id)}" data-route="${proxy ? 'proxy' : 'direct'}"></span><span data-online="${escapeHtml(server.id)}"></span>`;
 }
 
 /* Пинг не влияет на запуск, поэтому ошибки замера просто оставляют прошлые цифры. */
@@ -400,6 +411,33 @@ function renderPing() {
     const ping = pings[el.dataset.ping];
     el.textContent = ping ? `· ${pingText(ping[el.dataset.route])}` : '';
   });
+  $$('[data-online]').forEach((el) => {
+    const status = statuses[el.dataset.online];
+    el.textContent = status ? ` · ${onlineText(status)}` : '';
+  });
+}
+
+/* Общий список серверов весит несколько мегабайт, поэтому спрашиваем его редко и только когда окно видно. */
+let statuses = {};
+let statusBusy = false;
+
+function onlineText(status) {
+  if (!status.online) return 'не в сети';
+  return status.players === null ? 'в сети' : `${status.players} из ${status.max} игроков`;
+}
+
+async function refreshStatus() {
+  if (statusBusy || document.hidden || app.runningServer) return;
+  statusBusy = true;
+  try {
+    const list = await invoke('server_status');
+    statuses = Object.fromEntries(list.map((s) => [s.id, s]));
+    renderPing();
+  } catch {
+    // Оставляем прошлые цифры до следующего запроса.
+  } finally {
+    statusBusy = false;
+  }
 }
 
 async function refreshPing() {
@@ -439,6 +477,7 @@ function renderServers() {
     </li>`).join('');
   $('#current-ping').dataset.ping = current.id;
   $('#current-ping').dataset.route = proxied ? 'proxy' : 'direct';
+  $('#current-online').dataset.online = current.id;
   renderPing();
 }
 
@@ -531,6 +570,7 @@ async function launchGame() {
   if (!(await syncMods())) return;
   try {
     apply(await invoke('launch'));
+    closeMapFrame();
   } catch (error) {
     if (error.code !== 'game_running') {
       toast(error.message || String(error));
@@ -847,6 +887,180 @@ $('#mods-list').addEventListener('click', async (e) => {
   if (ok) userModsAction('remove_user_mod', { file: row.dataset.modFile, scope: row.dataset.modScope });
 });
 
+/* ---------- Вики ---------- */
+
+let wikiCategories = null;
+let wikiLoading = false;
+let wikiPageSlug = null;
+const wikiPages = new Map();
+
+const bySort = (a, b) => a.sort - b.sort;
+
+function wikiLink(page) {
+  const current = page.slug === wikiPageSlug ? ' aria-current="true"' : '';
+  return `<button class="wiki-link" data-wiki-page="${escapeHtml(page.slug)}"${current}>${escapeHtml(page.title)}</button>`;
+}
+
+function wikiBranch(category) {
+  const children = wikiCategories.filter((c) => c.parentSlug === category.slug).sort(bySort);
+  const pages = [...category.pages].sort(bySort);
+  const hasCurrent = (c) => c.pages.some((p) => p.slug === wikiPageSlug)
+    || wikiCategories.filter((x) => x.parentSlug === c.slug).some(hasCurrent);
+  return `
+    <details class="wiki-category"${hasCurrent(category) ? ' open' : ''}>
+      <summary>${escapeHtml(category.name)}</summary>
+      ${children.map(wikiBranch).join('')}
+      ${pages.map(wikiLink).join('')}
+    </details>`;
+}
+
+function renderWikiTree() {
+  const host = $('#wiki-tree');
+  if (!wikiCategories) {
+    host.innerHTML = `<p class="news-empty">${wikiLoading ? 'Загружаем вики…' : 'Вики сейчас недоступна.'}</p>`;
+    return;
+  }
+  const query = $('#wiki-search').value.trim().toLowerCase();
+  if (query) {
+    const found = wikiCategories.flatMap((c) => c.pages).filter((p) => p.title.toLowerCase().includes(query));
+    host.innerHTML = found.map(wikiLink).join('') || '<p class="news-empty">Ничего не найдено.</p>';
+    return;
+  }
+  host.innerHTML = wikiCategories.filter((c) => !c.parentSlug).sort(bySort).map(wikiBranch).join('');
+}
+
+async function loadWiki() {
+  if (wikiCategories || wikiLoading) return;
+  wikiLoading = true;
+  renderWikiTree();
+  try {
+    wikiCategories = (await invoke('fetch_wiki_index')).categories;
+  } catch {
+    // Следующая попытка будет при новом открытии вкладки.
+  }
+  wikiLoading = false;
+  renderWikiTree();
+  if (!wikiPageSlug) $('#wiki-article').innerHTML = '<p class="news-empty">Выберите статью слева.</p>';
+}
+
+function renderWikiPage(page) {
+  const step = (target, label) => (target ? `<button class="btn btn-ghost" data-wiki-page="${escapeHtml(target.slug)}">${label}: ${escapeHtml(target.title)}</button>` : '');
+  const site = `${SITE}/wiki/?c=${encodeURIComponent(page.catSlug)}&p=${encodeURIComponent(page.slug)}`;
+  const el = $('#wiki-article');
+  el.innerHTML = `
+    <div class="meta"><span>${escapeHtml(page.catName)}</span></div>
+    <h2>${escapeHtml(page.title)}</h2>
+    <div class="article-body" id="wiki-body"></div>
+    <div class="wiki-steps">${step(page.prev, 'Назад')}${step(page.next, 'Дальше')}</div>
+    <a class="btn btn-ghost article-site-link" href="${escapeHtml(site)}">Читать на сайте</a>`;
+  copyArticleNodes(new DOMParser().parseFromString(page.contentHtml, 'text/html').body, $('#wiki-body'));
+  el.scrollTop = 0;
+}
+
+async function openWikiPage(slug) {
+  wikiPageSlug = slug;
+  if (document.body.dataset.page !== 'wiki') showPage('wiki');
+  renderWikiTree();
+  const el = $('#wiki-article');
+  if (!wikiPages.has(slug)) el.innerHTML = '<p class="news-empty">Загружаем статью…</p>';
+  try {
+    const page = wikiPages.get(slug) || await invoke('fetch_wiki_page', { slug });
+    wikiPages.set(slug, page);
+    if (wikiPageSlug === slug) renderWikiPage(page);
+  } catch {
+    if (wikiPageSlug === slug) el.innerHTML = '<p class="news-empty">Не удалось загрузить статью.</p>';
+  }
+}
+
+$('#wiki-search').addEventListener('input', renderWikiTree);
+$('#page-wiki').addEventListener('click', (e) => {
+  const link = e.target.closest('[data-wiki-page]');
+  if (link) openWikiPage(link.dataset.wikiPage);
+});
+
+/* ---------- Правила ---------- */
+
+let rulesSections = null;
+let rulesLoading = false;
+let rulesCurrent = null;
+
+function renderRules() {
+  const list = $('#rules-list');
+  const el = $('#rules-article');
+  if (!rulesSections) {
+    list.innerHTML = '';
+    el.innerHTML = rulesLoading
+      ? '<p class="news-empty">Загружаем правила…</p>'
+      : `<p class="news-empty">Правила сейчас недоступны.</p><a class="btn btn-ghost article-site-link" href="${SITE}/rules">Читать на сайте</a>`;
+    return;
+  }
+  list.innerHTML = rulesSections.map((section) => `
+    <li class="news-item"><button data-rules="${escapeHtml(section.id)}"${section.id === rulesCurrent ? ' aria-current="true"' : ''}>
+      <span class="title">${escapeHtml(section.name)}</span>
+    </button></li>`).join('');
+  const section = rulesSections.find((s) => s.id === rulesCurrent);
+  el.innerHTML = `
+    <h2>${escapeHtml(section.name)}</h2>
+    <div class="article-body" id="rules-body"></div>
+    <a class="btn btn-ghost article-site-link" href="${SITE}/rules">Читать на сайте</a>`;
+  copyArticleNodes(section.node, $('#rules-body'));
+  el.scrollTop = 0;
+}
+
+function parseRules(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const sections = [...doc.querySelectorAll('.rules-menu-link')].map((link) => {
+    const id = (link.getAttribute('href') || '').slice(1);
+    return { id, name: link.textContent.trim(), node: doc.getElementById(id) };
+  }).filter((section) => section.node);
+  return sections.length ? sections : null;
+}
+
+async function loadRules() {
+  if (rulesSections || rulesLoading) return;
+  rulesLoading = true;
+  renderRules();
+  try {
+    rulesSections = parseRules(await invoke('fetch_rules'));
+    rulesCurrent = rulesSections && rulesSections[0].id;
+  } catch {
+    // Следующая попытка будет при новом открытии вкладки.
+  }
+  rulesLoading = false;
+  renderRules();
+}
+
+$('#rules-list').addEventListener('click', (e) => {
+  const button = e.target.closest('[data-rules]');
+  if (!button) return;
+  rulesCurrent = button.dataset.rules;
+  renderRules();
+});
+
+/* ---------- Карта ---------- */
+
+// Карта опрашивает сайт и держит видеопамять, во время игры это ни к чему.
+function closeMapFrame() {
+  const frame = $('#map-frame');
+  frame.removeAttribute('src');
+  frame.replaceWith(frame.cloneNode());
+  if (document.body.dataset.page === 'map') showPage('home');
+}
+
+$('#open-map').addEventListener('click', async () => {
+  const frame = $('#map-frame');
+  if (!frame.src) {
+    const url = await invoke('map_embed_url').catch(() => null);
+    if (!url) {
+      invoke('open_map').catch((error) => toast(error.message || String(error)));
+      return;
+    }
+    frame.src = url;
+  }
+  showPage('map');
+  $('#open-map').setAttribute('aria-current', 'page');
+});
+
 /* ---------- Обновление лаунчера ---------- */
 
 async function checkUpdate() {
@@ -887,6 +1101,8 @@ invoke('get_state').then((view) => {
   apply(view);
   refreshPing();
   setInterval(refreshPing, 30000);
+  refreshStatus();
+  setInterval(refreshStatus, 5 * 60 * 1000);
   checkUpdate();
   setInterval(checkUpdate, 4 * 60 * 60 * 1000);
 });
