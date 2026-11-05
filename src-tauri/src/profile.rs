@@ -106,8 +106,63 @@ pub fn prepare(profile: &Path, game_data: Option<&Path>, other_profiles: &[PathB
     paths::write_private(&profile.join(SETTINGS_FILE), &bytes)
 }
 
+fn dir_size(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|entry| match entry.metadata() {
+            Ok(meta) if meta.is_dir() => dir_size(&entry.path()),
+            Ok(meta) => meta.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+/// Удаляет кеш игры с распакованными модами, недокачанные моды и миниатюры скриншотов: всё это создаётся заново.
+/// Возвращает, сколько байт освобождено.
+pub fn clear_cache(profiles: &Path, thumbnails: &Path) -> io::Result<u64> {
+    let mut targets = vec![thumbnails.to_path_buf()];
+    if let Ok(entries) = fs::read_dir(profiles) {
+        for entry in entries.flatten() {
+            targets.push(entry.path().join("Cache"));
+            targets.push(entry.path().join(".mods-download"));
+        }
+    }
+    let mut freed = 0;
+    for target in targets {
+        if fs::symlink_metadata(&target).is_ok_and(|meta| meta.is_dir()) {
+            let size = dir_size(&target);
+            fs::remove_dir_all(&target)?;
+            freed += size;
+        }
+    }
+    Ok(freed)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clear_cache_keeps_everything_but_cache() {
+        let root = std::env::temp_dir().join(format!("alegacy-clear-cache-{}", std::process::id()));
+        let profile = root.join("profiles/main");
+        fs::create_dir_all(profile.join("Cache/nested")).unwrap();
+        fs::create_dir_all(profile.join("Mods")).unwrap();
+        fs::write(profile.join("Cache/nested/a"), b"12345").unwrap();
+        fs::write(profile.join("Mods/mod.zip"), b"1").unwrap();
+        fs::create_dir_all(profile.join(".mods-download")).unwrap();
+        fs::write(profile.join(".mods-download/part"), b"12").unwrap();
+        fs::create_dir_all(root.join("thumbs")).unwrap();
+        fs::write(root.join("thumbs/t"), b"123").unwrap();
+
+        assert_eq!(clear_cache(&root.join("profiles"), &root.join("thumbs")).unwrap(), 10);
+        assert!(!profile.join("Cache").exists());
+        assert!(!profile.join(".mods-download").exists());
+        assert!(!root.join("thumbs").exists());
+        assert!(profile.join("Mods/mod.zip").exists());
+        assert_eq!(clear_cache(&root.join("profiles"), &root.join("thumbs")).unwrap(), 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     use super::*;
     use std::time::Duration;
     use tempfile::tempdir;

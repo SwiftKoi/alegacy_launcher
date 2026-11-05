@@ -148,6 +148,14 @@
             </div>
             <input type="checkbox" class="toggle" id="embers">
           </div>
+
+          <div class="setting">
+            <div class="setting-text">
+              <span class="setting-label">Кеш игры и модов</span>
+              <span class="setting-hint">Помогает, если игра сбоит или не загружается после обновления модов. Сами моды, настройки и миры не удаляются, следующий запуск будет дольше.</span>
+            </div>
+            <button class="btn btn-ghost" id="clear-cache">Очистить</button>
+          </div>
         </section>
         </div>
       </div>
@@ -202,6 +210,10 @@
         <p class="mods-hint">Здесь только ваши клиентские моды, обновление сборки сервера их не трогает. Сервер может запретить отдельные моды, тогда игра отключит их при входе.</p>
         <p class="news-note" id="mods-empty" hidden>Своих модов пока нет.</p>
         <div class="settings-group" id="mods-list" hidden></div>
+        <section class="settings-group">
+          <h2>Необязательные моды</h2>
+          <div id="optional-mods"></div>
+        </section>
       </div>
     </section>
   </main>

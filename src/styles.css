@@ -1029,7 +1029,9 @@ input[type="range"]::-webkit-slider-thumb {
   position: absolute;
   left: 0;
   bottom: calc(100% + 12px);
-  width: 260px;
+  width: max-content;
+  min-width: 260px;
+  max-width: calc(100vw - 48px);
   margin: 0;
   padding: 6px;
   list-style: none;
@@ -1080,6 +1082,7 @@ input[type="range"]::-webkit-slider-thumb {
   display: flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
   font-size: 14px;
   color: var(--dust);
 }
@@ -1459,6 +1462,14 @@ input[type="range"]::-webkit-slider-thumb {
 }
 
 .mod-warning { color: var(--ember); }
+
+.optional-mod { align-items: flex-start; }
+
+.optional-steps {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  color: var(--dust);
+}
 
 .btn-danger {
   border-color: var(--blood-hi);

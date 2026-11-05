@@ -843,7 +843,23 @@ $('#shot-delete').addEventListener('click', async () => {
 
 /* ---------- Свои моды ---------- */
 
-function renderUserMods({ mods, scopes }) {
+function renderOptionalMods(optional) {
+  $('#optional-mods').innerHTML = optional.map((item) => `
+    <div class="setting optional-mod">
+      <div class="setting-text">
+        <span class="setting-label">${escapeHtml(item.name)}</span>
+        <span class="setting-hint">${escapeHtml(item.description)}</span>
+        <ol class="optional-steps">${item.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join('')}</ol>
+      </div>
+      <div class="mod-actions">
+        <button class="btn btn-ghost" data-open-logs>Открыть папку логов</button>
+        <button class="btn btn-primary" data-install-optional="${escapeHtml(item.id)}"${item.installed ? ' disabled' : ''}>${item.installed ? 'Установлен' : 'Установить'}</button>
+      </div>
+    </div>`).join('');
+}
+
+function renderUserMods({ mods, scopes, optional }) {
+  renderOptionalMods(optional);
   $('#mods-empty').hidden = mods.length > 0;
   const list = $('#mods-list');
   list.hidden = mods.length === 0;
@@ -880,6 +896,23 @@ function refreshUserMods() {
 }
 
 $('#mods-add').addEventListener('click', () => userModsAction('add_user_mod'));
+$('#optional-mods').addEventListener('click', (e) => {
+  const install = e.target.closest('[data-install-optional]');
+  if (install) userModsAction('install_optional_mod', { id: install.dataset.installOptional });
+  if (e.target.closest('[data-open-logs]')) {
+    invoke('open_logs_folder').catch((error) => toast(error.message || String(error)));
+  }
+});
+$('#clear-cache').addEventListener('click', async () => {
+  const ok = await confirmAction({ title: 'Очистить кеш игры и модов?', text: 'Игра заново распакует моды, поэтому следующий запуск будет дольше.', ok: 'Очистить' });
+  if (!ok) return;
+  try {
+    const freed = await invoke('clear_cache');
+    toast(`Кеш очищен, освобождено ${Math.round(freed / 1048576)} МБ`);
+  } catch (error) {
+    toast(error.message || String(error));
+  }
+});
 $('#mods-catalog').addEventListener('click', () => {
   invoke('open_url', { url: 'https://mods.vintagestory.at' }).catch((error) => toast(error.message || String(error)));
 });

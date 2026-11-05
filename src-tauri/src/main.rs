@@ -6,6 +6,7 @@ mod game;
 mod mods;
 mod modsdrive;
 mod news;
+mod optional;
 mod paths;
 mod ping;
 mod profile;
@@ -279,6 +280,7 @@ struct ClientSettingsView {
 struct UserModsView {
     mods: Vec<usermods::UserMod>,
     scopes: Vec<(String, String)>,
+    optional: Vec<optional::OptionalMod>,
 }
 
 /// Сбой сети или подписи не мешает играть: лаунчер просто остаётся на своей версии.
@@ -391,7 +393,9 @@ fn user_mods_view(servers: &[ServerConfig]) -> UserModsView {
     let names = std::iter::once((usermods::ALL.to_string(), "Оба сервера".to_string()))
         .chain(servers.iter().map(|server| (server.id.clone(), server.name.clone())))
         .collect();
-    UserModsView { mods: usermods::list(&paths::user_mods_dir(), &scopes, &builds), scopes: names }
+    let mods = usermods::list(&paths::user_mods_dir(), &scopes, &builds);
+    let optional = optional::list(&mods);
+    UserModsView { mods, scopes: names, optional }
 }
 
 async fn user_mods_view_async(state: &AppState) -> Result<UserModsView, AppError> {
@@ -415,6 +419,32 @@ async fn add_user_mod(app: AppHandle, state: State<'_, AppState>) -> Result<User
         usermods::add(&paths::user_mods_dir(), &mod_scopes(&state.servers), &path).map_err(message_error("user_mods"))?;
     }
     user_mods_view_async(&state).await
+}
+
+#[tauri::command]
+async fn install_optional_mod(id: String, state: State<'_, AppState>) -> Result<UserModsView, AppError> {
+    require_game_closed(&state)?;
+    optional::install(&paths::user_mods_dir(), &mod_scopes(&state.servers), &id).map_err(message_error("user_mods"))?;
+    user_mods_view_async(&state).await
+}
+
+#[tauri::command]
+fn open_logs_folder(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
+    let selected = state.settings.lock().unwrap().selected_server.clone();
+    let folder = paths::profiles_dir().join(selected).join("Logs");
+    fs::create_dir_all(&folder).map_err(AppError::io)?;
+    app.opener()
+        .open_path(folder.to_string_lossy(), None::<&str>)
+        .map_err(|error| AppError::new("open_failed", error.to_string()))
+}
+
+#[tauri::command]
+async fn clear_cache(state: State<'_, AppState>) -> Result<u64, AppError> {
+    require_game_closed(&state)?;
+    tauri::async_runtime::spawn_blocking(|| profile::clear_cache(&paths::profiles_dir(), &paths::thumbnails_dir()))
+        .await
+        .map_err(|error| AppError::new("io", error.to_string()))?
+        .map_err(AppError::io)
 }
 
 #[tauri::command]
@@ -800,6 +830,9 @@ fn main() {
             get_client_settings,
             set_client_setting,
             list_user_mods,
+            install_optional_mod,
+            open_logs_folder,
+            clear_cache,
             add_user_mod,
             move_user_mod,
             remove_user_mod,
