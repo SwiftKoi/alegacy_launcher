@@ -1,4 +1,4 @@
 [
   {"id": "main", "name": "Игровой сервер", "address": "5.231.108.228", "proxyAddress": "185.180.230.242", "modsArchive": "https://alegacy.online/mods/download/AshenLegacy-mods.zip", "modsFolder": "1wHL4i3jfuGCOgZPWNWkfgdAhchpNNVpj", "restricted": false, "listed": true},
-  {"id": "test", "name": "Тестовый сервер", "address": "5.252.100.210:9020", "restricted": true}
+  {"id": "test", "name": "Тестовый сервер", "address": "5.252.100.210:9020", "restricted": true, "modsArchive": "https://test.alegacy.online/api/v1/servers/demo-local/client-mods/archive", "modsPassword": true}
 ]
