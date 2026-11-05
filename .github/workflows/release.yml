@@ -45,7 +45,14 @@ jobs:
         run: cargo test
 
       - name: Сборка
-        run: npx -y @tauri-apps/cli@2 build
+        shell: bash
+        # Без ключа получится пробный установщик: поставить можно, выдать как обновление нельзя.
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            npx -y @tauri-apps/cli@2 build
+          else
+            npx -y @tauri-apps/cli@2 build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          fi
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
