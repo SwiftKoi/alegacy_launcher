@@ -21,6 +21,7 @@ dependencies = [
 name = "alegacy-launcher"
 version = "0.2.0"
 dependencies = [
+ "crc32fast",
  "dirs 6.0.0",
  "serde",
  "serde_json",

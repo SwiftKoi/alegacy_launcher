@@ -367,6 +367,8 @@ $('#shop-grid').addEventListener('click', (e) => {
 
 /* ---------- Переключатель серверов ---------- */
 
+let modSync = null;
+
 const selectedServer = () => app.servers.find((s) => s.id === app.settings.selectedServer);
 
 const usesProxy = (server) => Boolean(app.settings.useProxy && server.proxyAddress);
@@ -421,7 +423,7 @@ function renderServers() {
   const current = selectedServer();
   const proxied = usesProxy(current);
   $('#server-current').textContent = proxied ? `${current.name}, прокси` : current.name;
-  toggle.disabled = Boolean(app.runningServer);
+  toggle.disabled = Boolean(app.runningServer || modSync);
   if (app.runningServer) setServerMenu(false);
   $('#server-menu').innerHTML = app.servers.flatMap(serverRoutes).map((route) => `
     <li role="presentation">
@@ -466,8 +468,17 @@ document.addEventListener('keydown', (e) => {
 
 /* ---------- Запуск игры ---------- */
 
+function modSyncText() {
+  if (modSync.phase !== 'download') return 'Проверяем моды сервера';
+  const mb = (bytes) => Math.round(bytes / 1048576);
+  return `${modSync.file}: ${mb(modSync.done)} из ${mb(modSync.total)} МБ`;
+}
+
 function dockState() {
   const server = selectedServer();
+  if (modSync) {
+    return { state: 'running', label: 'Обновление', disabled: true, title: 'Моды сервера', value: modSyncText() };
+  }
   if (app.runningServer) {
     return { state: 'running', label: 'Игра запущена', disabled: true, title: 'Хорошей охоты', value: server.name };
   }
@@ -491,7 +502,30 @@ function renderDock() {
   $('#dock-info-value').textContent = view.value;
 }
 
+/* Возвращает, можно ли запускать игру: при ошибке решает игрок, ведь старая сборка может подойти. */
+async function syncMods() {
+  modSync = { phase: 'check' };
+  renderServers();
+  renderDock();
+  try {
+    const { updated, removed } = await invoke('sync_mods');
+    if (updated || removed) toast(`Моды обновлены: ${updated + removed}`);
+    return true;
+  } catch (error) {
+    return confirmAction({
+      title: 'Не удалось обновить моды',
+      text: `${error.message || error}. Можно запустить игру с уже скачанными модами, но сервер может не пустить или игра поведёт себя странно.`,
+      ok: 'Запустить так',
+    });
+  } finally {
+    modSync = null;
+    renderServers();
+    renderDock();
+  }
+}
+
 async function launchGame() {
+  if (!(await syncMods())) return;
   try {
     apply(await invoke('launch'));
   } catch (error) {
@@ -511,6 +545,12 @@ async function launchGame() {
 $('#play-btn').addEventListener('click', () => {
   if (!app.game.path) call('choose_game_folder');
   else launchGame();
+});
+
+listen('mods-progress', ({ payload }) => {
+  if (!modSync) return;
+  modSync = payload;
+  renderDock();
 });
 
 listen('game-exited', async ({ payload }) => {

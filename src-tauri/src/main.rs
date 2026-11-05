@@ -2,6 +2,7 @@
 
 mod desktop;
 mod game;
+mod mods;
 mod news;
 mod paths;
 mod ping;
@@ -14,7 +15,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     thread,
     time::Instant,
 };
@@ -34,6 +38,8 @@ struct ServerConfig {
     address: String,
     #[serde(default)]
     proxy_address: Option<String>,
+    #[serde(default)]
+    mods_archive: Option<String>,
     restricted: bool,
 }
 
@@ -122,6 +128,7 @@ struct AppState {
     running: Mutex<Option<String>>,
     /// Версию узнаём запуском игры, поэтому запоминаем её для текущей папки.
     version: Mutex<Option<(String, Option<String>)>>,
+    syncing_mods: AtomicBool,
 }
 
 impl AppState {
@@ -303,6 +310,40 @@ async fn ping_servers(state: State<'_, AppState>) -> Result<Vec<PingView>, AppEr
     .map_err(|error| AppError::new("ping", error.to_string()))
 }
 
+/// Идёт перед запуском. Сервер без архива и открытая игра просто пропускают обновление:
+/// про открытую игру дальше скажет `launch`, а менять её файлы на ходу нельзя.
+#[tauri::command]
+async fn sync_mods(app: AppHandle, state: State<'_, AppState>) -> Result<mods::Summary, AppError> {
+    let selected = state.settings.lock().unwrap().selected_server.clone();
+    let archive = state.servers.iter().find(|server| server.id == selected).and_then(|server| server.mods_archive.clone());
+    let Some(url) = archive else {
+        return Ok(mods::Summary::default());
+    };
+    if state.running.lock().unwrap().is_some() || game::is_running() {
+        return Ok(mods::Summary::default());
+    }
+    if state.syncing_mods.swap(true, Ordering::SeqCst) {
+        return Err(AppError::new("mods_busy", "Моды уже обновляются"));
+    }
+
+    let profile = paths::profiles_dir().join(&selected);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let mut last = Instant::now();
+        mods::sync(&mods::HttpArchive { url }, &profile, &mut |progress| {
+            if progress.phase != "download" || last.elapsed().as_millis() >= 100 || progress.done == progress.total {
+                last = Instant::now();
+                let _ = app.emit("mods-progress", progress);
+            }
+        })
+    })
+    .await;
+    state.syncing_mods.store(false, Ordering::SeqCst);
+    result
+        .map_err(|error| error.to_string())
+        .and_then(|result| result)
+        .map_err(|message| AppError::new("mods_sync", message))
+}
+
 #[tauri::command]
 async fn fetch_news() -> Result<news::NewsView, AppError> {
     tauri::async_runtime::spawn_blocking(|| news::latest(&paths::launcher_dir().join("news-cache.json")))
@@ -445,13 +486,14 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .manage(AppState { settings: Mutex::new(settings), servers, running: Mutex::new(None), version: Mutex::new(None) })
+        .manage(AppState { settings: Mutex::new(settings), servers, running: Mutex::new(None), version: Mutex::new(None), syncing_mods: AtomicBool::new(false) })
         .invoke_handler(tauri::generate_handler![
             get_state,
             choose_game_folder,
             select_server,
             update_settings,
             ping_servers,
+            sync_mods,
             fetch_news,
             fetch_article,
             open_url,
