@@ -522,7 +522,7 @@ function dockState() {
     return { state: 'running', label: 'Обновление', disabled: true, title: 'Моды сервера', value: modSyncText() };
   }
   if (app.runningServer) {
-    return { state: 'running', label: 'Игра запущена', disabled: true, title: 'Хорошей охоты', value: server.name };
+    return { state: 'running', label: 'Игра запущена', disabled: true, title: 'Сервер', value: server.name };
   }
   if (!app.game.path) {
     return { state: 'idle', label: 'Указать игру', title: 'Vintage Story не найдена', value: 'Выберите папку, куда установлена игра' };
