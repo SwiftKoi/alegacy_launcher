@@ -102,6 +102,7 @@ function confirmAction({ title, text, ok, cancel = true }) {
   $('#confirm-text').textContent = text;
   $('#confirm-ok').textContent = ok;
   $('#confirm-cancel').hidden = !cancel;
+  $('#confirm-cancel').textContent = cancel === true ? 'Отмена' : cancel;
   dlg.returnValue = '';
   dlg.showModal();
   return new Promise((resolve) => {
@@ -903,6 +904,9 @@ $('#optional-mods').addEventListener('click', (e) => {
     invoke('open_logs_folder').catch((error) => toast(error.message || String(error)));
   }
 });
+$('#open-logs').addEventListener('click', () => {
+  invoke('open_logs_folder').catch((error) => toast(error.message || String(error)));
+});
 $('#clear-cache').addEventListener('click', async () => {
   const ok = await confirmAction({ title: 'Очистить кеш игры и модов?', text: 'Игра заново распакует моды, поэтому следующий запуск будет дольше.', ok: 'Очистить' });
   if (!ok) return;
@@ -1104,17 +1108,10 @@ $('#open-map').addEventListener('click', async () => {
 
 /* ---------- Обновление лаунчера ---------- */
 
-async function checkUpdate() {
-  const version = await invoke('check_update').catch(() => null);
-  if (!version) return;
-  const btn = $('#update-btn');
-  btn.textContent = 'Обновить';
-  btn.title = `Новая версия ${version}`;
-  btn.hidden = false;
-}
+let updateOffered = null;
 
-$('#update-btn').addEventListener('click', async (e) => {
-  const btn = e.currentTarget;
+async function installUpdate() {
+  const btn = $('#update-btn');
   btn.disabled = true;
   try {
     await invoke('install_update');
@@ -1122,12 +1119,32 @@ $('#update-btn').addEventListener('click', async (e) => {
     toast(error.message || String(error));
     btn.disabled = false;
   }
-});
+}
+
+async function checkUpdate() {
+  const version = await invoke('check_update').catch(() => null);
+  if (!version) return;
+  const btn = $('#update-btn');
+  btn.textContent = `Обновить до ${version}`;
+  btn.hidden = false;
+  // Окно показывается один раз. Если игра запущена, предложим при следующей проверке.
+  if (version === updateOffered || app.runningServer || modSync || $('#confirm-modal').open) return;
+  updateOffered = version;
+  const ok = await confirmAction({
+    title: 'Вышло обновление лаунчера',
+    text: `Версия ${version} уже скачана. Лаунчер установит её и перезапустится.`,
+    ok: 'Обновить',
+    cancel: 'Позже',
+  });
+  if (ok) installUpdate();
+}
+
+$('#update-btn').addEventListener('click', installUpdate);
 
 /* ---------- Старт ---------- */
 
 window.__TAURI__.app.getVersion().then((version) => {
-  $('#brand-version').textContent = `v ${version.split('.').slice(0, 2).join('.')}`;
+  $('#brand-version').textContent = `v ${version}`;
 });
 spawnEmbers();
 refreshNews();

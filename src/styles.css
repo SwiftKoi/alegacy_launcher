@@ -1493,14 +1493,15 @@ input[type="range"]::-webkit-slider-thumb {
   padding: 3px 10px;
   border: 1px solid var(--ember);
   border-radius: 4px;
-  background: transparent;
-  color: var(--ember);
+  background: var(--ember);
+  color: #1a0c08;
   font: inherit;
   font-size: 13px;
+  font-weight: 700;
   cursor: pointer;
 }
 
-.update-btn:hover { background: rgba(240, 138, 82, 0.14); }
+.update-btn:hover { filter: brightness(1.15); }
 .update-btn:disabled { opacity: 0.6; cursor: default; }
 
 #wiki-search { margin-top: 14px; }
