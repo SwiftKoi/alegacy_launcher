@@ -17,6 +17,14 @@ pub fn profiles_dir() -> PathBuf {
     launcher_dir().join("profiles")
 }
 
+pub fn thumbnails_dir() -> PathBuf {
+    dirs::cache_dir().unwrap_or_else(launcher_dir).join("Alegacy").join("thumbnails")
+}
+
+pub fn user_mods_dir() -> PathBuf {
+    launcher_dir().join("user-mods")
+}
+
 /// Обычная папка данных игры: на Linux `~/.config`, на Windows `%APPDATA%`.
 pub fn default_game_data_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|dir| dir.join("VintagestoryData"))

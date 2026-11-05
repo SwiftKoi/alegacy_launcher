@@ -74,7 +74,7 @@ fn copy_login(from: &Value, to: &mut Value) {
 ///
 /// `modPaths` заменяем всегда: в обычных настройках там абсолютный путь к старой папке модов,
 /// и профиль загрузил бы чужие моды. Относительный `Mods` игра ищет в своей папке, там только её ядро.
-pub fn prepare(profile: &Path, game_data: Option<&Path>, other_profiles: &[PathBuf]) -> io::Result<()> {
+pub fn prepare(profile: &Path, game_data: Option<&Path>, other_profiles: &[PathBuf], user_mods: &[PathBuf]) -> io::Result<()> {
     fs::create_dir_all(profile.join("Mods"))?;
 
     let mut settings = match read_settings(profile) {
@@ -86,7 +86,12 @@ pub fn prepare(profile: &Path, game_data: Option<&Path>, other_profiles: &[PathB
         }
     };
     let mods = profile.join("Mods").to_string_lossy().into_owned();
-    section(&mut settings, "stringListSettings").insert("modPaths".into(), json!(["Mods", mods]));
+    let mut mod_paths = vec!["Mods".to_string(), mods];
+    for dir in user_mods {
+        fs::create_dir_all(dir)?;
+        mod_paths.push(dir.to_string_lossy().into_owned());
+    }
+    section(&mut settings, "stringListSettings").insert("modPaths".into(), json!(mod_paths));
 
     let mut sources: Vec<PathBuf> = game_data.map(Path::to_path_buf).into_iter().collect();
     sources.extend(other_profiles.iter().cloned());
@@ -139,7 +144,7 @@ mod tests {
         let profile = root.path().join("test");
         write(&game, logged_in("key"));
 
-        prepare(&profile, Some(&game), &[]).unwrap();
+        prepare(&profile, Some(&game), &[], &[]).unwrap();
 
         let result = read_settings(&profile).unwrap();
         assert_eq!(result["keyMapping"]["walk"], 1);
@@ -160,7 +165,7 @@ mod tests {
         write(&game, logged_in("key"));
         let before = fs::read(game.join(SETTINGS_FILE)).unwrap();
 
-        prepare(&root.path().join("test"), Some(&game), &[]).unwrap();
+        prepare(&root.path().join("test"), Some(&game), &[], &[]).unwrap();
 
         assert_eq!(fs::read(game.join(SETTINGS_FILE)).unwrap(), before);
     }
@@ -170,7 +175,7 @@ mod tests {
         let root = tempdir().unwrap();
         let profile = root.path().join("test");
 
-        prepare(&profile, None, &[]).unwrap();
+        prepare(&profile, None, &[], &[]).unwrap();
 
         assert!(!has_login(&read_settings(&profile).unwrap()));
     }
@@ -187,7 +192,7 @@ mod tests {
         touch(&profile, 100);
         touch(&game, 200);
 
-        prepare(&profile, Some(&game), &[]).unwrap();
+        prepare(&profile, Some(&game), &[], &[]).unwrap();
 
         let result = read_settings(&profile).unwrap();
         assert_eq!(result["stringSettings"]["sessionkey"], "new");
@@ -204,7 +209,7 @@ mod tests {
         touch(&game, 100);
         touch(&profile, 200);
 
-        prepare(&profile, Some(&game), &[]).unwrap();
+        prepare(&profile, Some(&game), &[], &[]).unwrap();
 
         assert_eq!(read_settings(&profile).unwrap()["stringSettings"]["sessionkey"], "fresh");
     }
@@ -216,7 +221,7 @@ mod tests {
         let test = root.path().join("test");
         write(&main, logged_in("from-main"));
 
-        prepare(&test, None, std::slice::from_ref(&main)).unwrap();
+        prepare(&test, None, std::slice::from_ref(&main), &[]).unwrap();
 
         assert_eq!(read_settings(&test).unwrap()["stringSettings"]["sessionkey"], "from-main");
     }
@@ -231,7 +236,7 @@ mod tests {
         touch(&profile, 100);
         touch(&game, 200);
 
-        prepare(&profile, Some(&game), &[]).unwrap();
+        prepare(&profile, Some(&game), &[], &[]).unwrap();
 
         assert_eq!(read_settings(&profile).unwrap()["stringSettings"]["sessionkey"], "kept");
     }
@@ -243,7 +248,7 @@ mod tests {
         fs::create_dir_all(&game).unwrap();
         fs::write(game.join(SETTINGS_FILE), b"{ broken").unwrap();
 
-        prepare(&root.path().join("test"), Some(&game), &[]).unwrap();
+        prepare(&root.path().join("test"), Some(&game), &[], &[]).unwrap();
     }
 
     #[cfg(unix)]
@@ -253,9 +258,24 @@ mod tests {
         let root = tempdir().unwrap();
         let profile = root.path().join("test");
 
-        prepare(&profile, None, &[]).unwrap();
+        prepare(&profile, None, &[], &[]).unwrap();
 
         let mode = fs::metadata(profile.join(SETTINGS_FILE)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn player_mod_folders_are_added_after_server_build() {
+        let root = tempdir().unwrap();
+        let profile = root.path().join("test");
+        let extra = [root.path().join("user/all"), root.path().join("user/test")];
+
+        prepare(&profile, None, &[], &extra).unwrap();
+
+        let saved: Value = serde_json::from_slice(&fs::read(profile.join("clientsettings.json")).unwrap()).unwrap();
+        let paths = saved["stringListSettings"]["modPaths"].as_array().unwrap();
+        assert_eq!(paths.len(), 4);
+        assert_eq!(paths[3], json!(extra[1].to_string_lossy()));
+        assert!(extra[0].is_dir());
     }
 }

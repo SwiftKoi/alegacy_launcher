@@ -106,7 +106,7 @@ fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
 }
 
 /// Имя приходит из сети и становится путём на диске, поэтому только простое имя файла.
-fn is_safe_name(name: &str) -> bool {
+pub fn is_safe_name(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with(".zip")
         && !name.starts_with('.')
         && !name.contains("..")

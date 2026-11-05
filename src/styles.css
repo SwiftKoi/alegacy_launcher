@@ -1260,3 +1260,203 @@ input[type="range"]::-webkit-slider-thumb {
 }
 
 .server-password { display: flex; gap: 8px; }
+
+/* ---------- Настройки игры ---------- */
+
+.settings-tabs { margin-bottom: 22px; }
+
+.game-settings-bar {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-bottom: 18px;
+}
+
+.game-settings-bar .input { flex: 1; }
+
+.game-settings-both {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+  color: var(--dust);
+}
+
+.game-range {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+}
+
+.game-range input {
+  --fill: 0%;
+  width: 200px;
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--blood-hi) var(--fill), var(--line-strong) var(--fill));
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+
+.game-range input::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--blood-hi);
+  border-radius: 50%;
+  background: var(--bone);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.game-range input:disabled { opacity: 0.5; }
+
+.game-range output {
+  min-width: 86px;
+  text-align: right;
+  color: var(--dust);
+  font-variant-numeric: tabular-nums;
+}
+
+.game-select {
+  width: auto;
+  flex: none;
+  background-color: var(--crypt);
+  color: var(--bone);
+}
+
+/* ---------- Скриншоты ---------- */
+
+.page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.page-head .page-title { margin-bottom: 0; }
+
+.page-head-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.shots-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.shot {
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--crypt);
+  cursor: pointer;
+}
+
+.shot:hover,
+.shot:focus-visible { border-color: var(--blood-hi); outline: none; }
+
+.shot img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.shot img:not([src]) { visibility: hidden; }
+
+.shot-viewer {
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: rgba(10, 5, 6, 0.96);
+  color: var(--bone);
+}
+
+.shot-viewer::backdrop { background: rgba(10, 5, 6, 0.96); }
+
+.shot-viewer img {
+  outline: none;
+  position: absolute;
+  inset: 0 0 64px;
+  width: 100%;
+  height: calc(100% - 64px);
+  object-fit: contain;
+}
+
+.shot-nav {
+  position: absolute;
+  top: calc(50% - 56px);
+  width: 48px;
+  height: 80px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(20, 11, 13, 0.6);
+  color: var(--bone);
+  font-size: 34px;
+  cursor: pointer;
+}
+
+.shot-nav:hover { background: var(--blood-deep); }
+.shot-prev { left: 16px; }
+.shot-next { right: 16px; }
+
+.shot-bar {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 64px;
+  padding: 0 20px;
+}
+
+.shot-name {
+  flex: 1;
+  overflow: hidden;
+  color: var(--dust);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- Свои моды ---------- */
+
+.mods-hint {
+  margin: 0 0 18px;
+  color: var(--dust);
+}
+
+.mod-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.mod-warning { color: var(--ember); }
+
+.btn-danger {
+  border-color: var(--blood-hi);
+  background: var(--blood);
+  color: #fff;
+}
+
+.btn-danger:hover { background: var(--blood-hi); }
+
+.brand-version {
+  color: var(--dust);
+  font-family: var(--font-body);
+  font-size: 0.6em;
+}

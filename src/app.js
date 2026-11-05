@@ -48,6 +48,9 @@ function showPage(name) {
     else b.removeAttribute('aria-current');
   });
   if (name === 'news') renderArticle();
+  if (name === 'screenshots') refreshScreenshots();
+  if (name === 'mods') refreshUserMods();
+  if (name === 'settings' && settingsTab === 'game') refreshGameSettings();
 }
 
 document.addEventListener('click', (e) => {
@@ -605,8 +608,250 @@ $('#server-passwords').addEventListener('click', async (e) => {
   if (await call('set_server_password', { id, password })) toast(password ? 'Пароль сохранён' : 'Пароль удалён');
 });
 
+/* ---------- Настройки игры ---------- */
+
+let settingsTab = 'launcher';
+let gameSettings = null;
+
+$$('[data-settings-tab]').forEach((chip) => chip.addEventListener('click', () => {
+  settingsTab = chip.dataset.settingsTab;
+  $$('[data-settings-tab]').forEach((c) => c.setAttribute('aria-pressed', String(c === chip)));
+  $('#settings-launcher').hidden = settingsTab !== 'launcher';
+  $('#settings-game').hidden = settingsTab !== 'game';
+  if (settingsTab === 'game') refreshGameSettings();
+}));
+
+function settingText(setting, value) {
+  const shown = Math.round(value * setting.scale * 100) / 100;
+  return `${shown}${setting.unit}`;
+}
+
+function settingControl(setting, value, locked) {
+  const off = locked ? ' disabled' : '';
+  if (setting.kind === 'bool') {
+    return `<input type="checkbox" class="toggle" data-game-setting="${setting.key}"${value ? ' checked' : ''}${off} aria-label="${escapeHtml(setting.label)}">`;
+  }
+  if (setting.options.length) {
+    const options = setting.options.map(([id, label]) => `<option value="${id}"${id === value ? ' selected' : ''}>${escapeHtml(label)}</option>`).join('');
+    return `<select class="input game-select" data-game-setting="${setting.key}"${off} aria-label="${escapeHtml(setting.label)}">${options}</select>`;
+  }
+  return `<div class="game-range">
+    <input type="range" data-game-setting="${setting.key}" min="${setting.min}" max="${setting.max}" step="${setting.step}" value="${value}"${off} aria-label="${escapeHtml(setting.label)}">
+    <output data-game-value="${setting.key}">${escapeHtml(settingText(setting, value))}</output>
+  </div>`;
+}
+
+// Заливка дорожки считается здесь: WebKitGTK рисует стандартную неверно.
+function paintRange(input) {
+  const part = (Number(input.value) - Number(input.min)) / (Number(input.max) - Number(input.min));
+  input.style.setProperty('--fill', `${part * 100}%`);
+}
+
+function renderGameSettings() {
+  if (!gameSettings) return;
+  const { catalog, values, locked } = gameSettings;
+  const query = $('#game-settings-search').value.trim().toLowerCase();
+  $('#game-settings-note').hidden = !locked;
+  const groups = new Map();
+  catalog.filter((s) => !query || s.label.toLowerCase().includes(query)).forEach((s) => {
+    if (!groups.has(s.group)) groups.set(s.group, []);
+    groups.get(s.group).push(s);
+  });
+  $('#game-settings-list').innerHTML = [...groups].map(([group, settings]) => `
+    <section class="settings-group">
+      <h2>${escapeHtml(group)}</h2>
+      ${settings.map((s) => `
+        <div class="setting">
+          <div class="setting-text">
+            <span class="setting-label">${escapeHtml(s.label)}</span>
+            ${s.hint ? `<span class="setting-hint">${escapeHtml(s.hint)}</span>` : ''}
+          </div>
+          ${settingControl(s, values[s.key], locked)}
+        </div>`).join('')}
+    </section>`).join('') || '<p class="news-note">Ничего не найдено.</p>';
+  $$('#game-settings-list input[type="range"]').forEach(paintRange);
+}
+
+async function refreshGameSettings() {
+  try {
+    gameSettings = await invoke('get_client_settings');
+    renderGameSettings();
+  } catch (error) {
+    toast(error.message || String(error));
+  }
+}
+
+$('#game-settings-search').addEventListener('input', renderGameSettings);
+
+$('#game-settings-list').addEventListener('input', (e) => {
+  const key = e.target.dataset.gameSetting;
+  if (!key || e.target.type !== 'range') return;
+  const setting = gameSettings.catalog.find((s) => s.key === key);
+  $(`[data-game-value="${key}"]`).textContent = settingText(setting, Number(e.target.value));
+  paintRange(e.target);
+});
+
+$('#game-settings-list').addEventListener('change', async (e) => {
+  const key = e.target.dataset.gameSetting;
+  if (!key) return;
+  const value = e.target.type === 'checkbox' ? e.target.checked : Number(e.target.value);
+  try {
+    await invoke('set_client_setting', { key, value, both: $('#game-settings-both').checked });
+    gameSettings.values[key] = value;
+  } catch (error) {
+    toast(error.message || String(error));
+    refreshGameSettings();
+  }
+});
+
+/* ---------- Скриншоты ---------- */
+
+let screenshots = [];
+let shotIndex = -1;
+
+function shotSrc(shot) {
+  return window.__TAURI__.core.convertFileSrc(shot.path);
+}
+
+function renderScreenshots() {
+  $('#shots-empty').hidden = screenshots.length > 0;
+  $('#shots-grid').innerHTML = screenshots.map((shot, index) => {
+    const src = shot.thumb ? ` src="${escapeHtml(window.__TAURI__.core.convertFileSrc(shot.thumb))}"` : '';
+    return `
+      <button class="shot" data-shot="${index}" aria-label="${escapeHtml(shot.name)}">
+        <img data-thumb="${index}"${src} alt="" loading="lazy" decoding="async">
+      </button>`;
+  }).join('');
+  makeMissingThumbs();
+}
+
+let thumbsRun = 0;
+
+// Новый список отменяет прошлую очередь. Без миниатюры скриншот всё равно открывается целиком.
+function makeMissingThumbs() {
+  const run = ++thumbsRun;
+  const queue = screenshots.map((shot, index) => index).filter((index) => !screenshots[index].thumb);
+  const worker = async () => {
+    while (queue.length && run === thumbsRun) {
+      const index = queue.shift();
+      try {
+        const path = await invoke('screenshot_thumbnail', { name: screenshots[index].name });
+        if (run !== thumbsRun) return;
+        screenshots[index].thumb = path;
+        $(`[data-thumb="${index}"]`).src = window.__TAURI__.core.convertFileSrc(path);
+      } catch { /* файл повреждён или уже удалён */ }
+    }
+  };
+  worker();
+  worker();
+}
+
+async function refreshScreenshots() {
+  try {
+    screenshots = await invoke('list_screenshots');
+    renderScreenshots();
+  } catch (error) {
+    toast(error.message || String(error));
+  }
+}
+
+function showShot(index) {
+  shotIndex = (index + screenshots.length) % screenshots.length;
+  const shot = screenshots[shotIndex];
+  $('#shot-image').src = shotSrc(shot);
+  $('#shot-name').textContent = `${shot.name} · ${shotIndex + 1} из ${screenshots.length}`;
+  const viewer = $('#shot-viewer');
+  if (!viewer.open) viewer.showModal();
+}
+
+$('#shots-grid').addEventListener('click', (e) => {
+  const shot = e.target.closest('[data-shot]');
+  if (shot) showShot(Number(shot.dataset.shot));
+});
+$('#shot-prev').addEventListener('click', () => showShot(shotIndex - 1));
+$('#shot-next').addEventListener('click', () => showShot(shotIndex + 1));
+$('#shot-close').addEventListener('click', () => $('#shot-viewer').close());
+$('#shot-viewer').addEventListener('keydown', (e) => {
+  if ($('#confirm-modal').open) return;
+  if (e.key === 'ArrowLeft') showShot(shotIndex - 1);
+  if (e.key === 'ArrowRight') showShot(shotIndex + 1);
+});
+$('#shots-open').addEventListener('click', () => {
+  invoke('open_screenshots_folder').catch((error) => toast(error.message || String(error)));
+});
+$('#shot-delete').addEventListener('click', async () => {
+  const shot = screenshots[shotIndex];
+  const ok = await confirmAction({ title: 'Удалить скриншот?', text: `Файл ${shot.name} будет удалён без возможности восстановления.`, ok: 'Удалить' });
+  if (!ok) return;
+  try {
+    await invoke('delete_screenshot', { name: shot.name });
+    await refreshScreenshots();
+    if (screenshots.length) showShot(Math.min(shotIndex, screenshots.length - 1));
+    else $('#shot-viewer').close();
+  } catch (error) {
+    toast(error.message || String(error));
+  }
+});
+
+/* ---------- Свои моды ---------- */
+
+function renderUserMods({ mods, scopes }) {
+  $('#mods-empty').hidden = mods.length > 0;
+  const list = $('#mods-list');
+  list.hidden = mods.length === 0;
+  list.innerHTML = mods.map((mod) => {
+    const name = mod.info ? mod.info.name : mod.file;
+    const details = mod.info ? [mod.info.version, mod.file].filter(Boolean).join(' · ') : 'Не удалось прочитать описание мода';
+    const options = scopes.map(([id, label]) => `<option value="${escapeHtml(id)}"${id === mod.scope ? ' selected' : ''}>${escapeHtml(label)}</option>`).join('');
+    return `
+      <div class="setting">
+        <div class="setting-text">
+          <span class="setting-label">${escapeHtml(name)}</span>
+          <span class="setting-hint">${escapeHtml(details)}</span>
+          ${mod.inServerBuild ? '<span class="setting-hint mod-warning">Этот мод уже есть в сборке сервера, там игра возьмёт версию сервера.</span>' : ''}
+        </div>
+        <div class="mod-actions" data-mod-file="${escapeHtml(mod.file)}" data-mod-scope="${escapeHtml(mod.scope)}">
+          <select class="input game-select" data-mod-move aria-label="Где подключать">${options}</select>
+          <button class="btn btn-danger" data-mod-remove>Удалить</button>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+async function userModsAction(command, args) {
+  try {
+    renderUserMods(await invoke(command, args));
+  } catch (error) {
+    toast(error.message || String(error));
+    if (command !== 'list_user_mods') refreshUserMods();
+  }
+}
+
+function refreshUserMods() {
+  return userModsAction('list_user_mods');
+}
+
+$('#mods-add').addEventListener('click', () => userModsAction('add_user_mod'));
+$('#mods-catalog').addEventListener('click', () => {
+  invoke('open_url', { url: 'https://mods.vintagestory.at' }).catch((error) => toast(error.message || String(error)));
+});
+$('#mods-list').addEventListener('change', (e) => {
+  if (!e.target.matches('[data-mod-move]')) return;
+  const row = e.target.closest('.mod-actions');
+  userModsAction('move_user_mod', { file: row.dataset.modFile, from: row.dataset.modScope, to: e.target.value });
+});
+$('#mods-list').addEventListener('click', async (e) => {
+  if (!e.target.matches('[data-mod-remove]')) return;
+  const row = e.target.closest('.mod-actions');
+  const ok = await confirmAction({ title: 'Удалить мод?', text: `Файл ${row.dataset.modFile} будет удалён.`, ok: 'Удалить' });
+  if (ok) userModsAction('remove_user_mod', { file: row.dataset.modFile, scope: row.dataset.modScope });
+});
+
 /* ---------- Старт ---------- */
 
+window.__TAURI__.app.getVersion().then((version) => {
+  $('#brand-version').textContent = `v ${version.split('.').slice(0, 2).join('.')}`;
+});
 spawnEmbers();
 refreshNews();
 setInterval(refreshNews, 10 * 60 * 1000);

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod client_settings;
 mod desktop;
 mod game;
 mod mods;
@@ -7,7 +8,9 @@ mod news;
 mod paths;
 mod ping;
 mod profile;
+mod screenshots;
 mod settings;
+mod usermods;
 
 use serde::{Deserialize, Serialize};
 use settings::Settings;
@@ -214,6 +217,155 @@ fn profile_dirs(servers: &[ServerConfig]) -> Vec<PathBuf> {
     servers.iter().map(|server| paths::profiles_dir().join(&server.id)).collect()
 }
 
+fn prepare_profile(servers: &[ServerConfig], id: &str) -> std::io::Result<PathBuf> {
+    let profile = paths::profiles_dir().join(id);
+    let others: Vec<PathBuf> = profile_dirs(servers).into_iter().filter(|dir| *dir != profile).collect();
+    let user_mods = usermods::paths_for(&paths::user_mods_dir(), id);
+    profile::prepare(&profile, paths::default_game_data_dir().as_deref(), &others, &user_mods)?;
+    Ok(profile)
+}
+
+/// Игра держит файлы модов открытыми и при выходе перезаписывает свои настройки.
+fn require_game_closed(state: &AppState) -> Result<(), AppError> {
+    if state.running.lock().unwrap().is_some() || game::is_running() {
+        return Err(AppError::new("game_running", "Закройте Vintage Story и попробуйте снова"));
+    }
+    Ok(())
+}
+
+fn mod_scopes(servers: &[ServerConfig]) -> Vec<String> {
+    std::iter::once(usermods::ALL.to_string()).chain(servers.iter().map(|server| server.id.clone())).collect()
+}
+
+fn message_error(code: &'static str) -> impl Fn(String) -> AppError {
+    move |message| AppError::new(code, message)
+}
+
+fn screenshots_folder() -> Result<PathBuf, AppError> {
+    screenshots::folder().ok_or_else(|| AppError::new("no_pictures", "Не найдена папка изображений"))
+}
+
+#[derive(Serialize)]
+struct ClientSettingsView {
+    catalog: &'static [client_settings::Setting],
+    values: serde_json::Map<String, serde_json::Value>,
+    locked: bool,
+}
+
+#[derive(Serialize)]
+struct UserModsView {
+    mods: Vec<usermods::UserMod>,
+    scopes: Vec<(String, String)>,
+}
+
+#[tauri::command]
+async fn list_screenshots() -> Result<Vec<screenshots::Screenshot>, AppError> {
+    let mut shots = screenshots::list(&screenshots_folder()?).map_err(AppError::io)?;
+    screenshots::attach_thumbs(&paths::thumbnails_dir(), &mut shots);
+    Ok(shots)
+}
+
+#[tauri::command]
+async fn screenshot_thumbnail(name: String) -> Result<PathBuf, AppError> {
+    let shots = screenshots::list(&screenshots_folder()?).map_err(AppError::io)?;
+    let shot = shots.iter().find(|shot| shot.name == name).ok_or_else(|| AppError::new("bad_name", "Такого скриншота нет"))?;
+    let target = screenshots::thumb_path(&paths::thumbnails_dir(), shot);
+    if !target.is_file() {
+        let source = shot.path.clone();
+        let output = target.clone();
+        tauri::async_runtime::spawn_blocking(move || screenshots::make_thumb(&source, &output))
+            .await
+            .map_err(|error| AppError::new("thumbnail", error.to_string()))?
+            .map_err(message_error("thumbnail"))?;
+    }
+    Ok(target)
+}
+
+#[tauri::command]
+async fn delete_screenshot(name: String) -> Result<(), AppError> {
+    let path = screenshots::resolve(&screenshots_folder()?, &name).ok_or_else(|| AppError::new("bad_name", "Такого скриншота нет"))?;
+    fs::remove_file(path).map_err(AppError::io)
+}
+
+#[tauri::command]
+fn open_screenshots_folder(app: AppHandle) -> Result<(), AppError> {
+    let folder = screenshots_folder()?;
+    fs::create_dir_all(&folder).map_err(AppError::io)?;
+    app.opener()
+        .open_path(folder.to_string_lossy(), None::<&str>)
+        .map_err(|error| AppError::new("open_failed", error.to_string()))
+}
+
+#[tauri::command]
+async fn get_client_settings(state: State<'_, AppState>) -> Result<ClientSettingsView, AppError> {
+    let selected = state.settings.lock().unwrap().selected_server.clone();
+    let profile = prepare_profile(&state.servers, &selected).map_err(AppError::io)?;
+    Ok(ClientSettingsView {
+        catalog: client_settings::CATALOG,
+        values: client_settings::read_values(&profile).map_err(message_error("client_settings"))?,
+        locked: state.running.lock().unwrap().is_some() || game::is_running(),
+    })
+}
+
+#[tauri::command]
+async fn set_client_setting(key: String, value: serde_json::Value, both: bool, state: State<'_, AppState>) -> Result<(), AppError> {
+    require_game_closed(&state)?;
+    let selected = state.settings.lock().unwrap().selected_server.clone();
+    let targets: Vec<String> = if both { state.servers.iter().map(|server| server.id.clone()).collect() } else { vec![selected] };
+    for id in targets {
+        let profile = prepare_profile(&state.servers, &id).map_err(AppError::io)?;
+        client_settings::set_value(&profile, &key, &value).map_err(message_error("client_settings"))?;
+    }
+    Ok(())
+}
+
+fn user_mods_view(servers: &[ServerConfig]) -> UserModsView {
+    let scopes = mod_scopes(servers);
+    let builds: Vec<(String, PathBuf)> =
+        servers.iter().map(|server| (server.id.clone(), paths::profiles_dir().join(&server.id).join("Mods"))).collect();
+    let names = std::iter::once((usermods::ALL.to_string(), "Оба сервера".to_string()))
+        .chain(servers.iter().map(|server| (server.id.clone(), server.name.clone())))
+        .collect();
+    UserModsView { mods: usermods::list(&paths::user_mods_dir(), &scopes, &builds), scopes: names }
+}
+
+async fn user_mods_view_async(state: &AppState) -> Result<UserModsView, AppError> {
+    let servers = state.servers.clone();
+    tauri::async_runtime::spawn_blocking(move || user_mods_view(&servers))
+        .await
+        .map_err(|error| AppError::new("user_mods", error.to_string()))
+}
+
+#[tauri::command]
+async fn list_user_mods(state: State<'_, AppState>) -> Result<UserModsView, AppError> {
+    user_mods_view_async(&state).await
+}
+
+#[tauri::command]
+async fn add_user_mod(app: AppHandle, state: State<'_, AppState>) -> Result<UserModsView, AppError> {
+    require_game_closed(&state)?;
+    let picked = app.dialog().file().set_title("Файл мода").add_filter("Мод Vintage Story", &["zip"]).blocking_pick_file();
+    if let Some(file) = picked {
+        let path = file.into_path().map_err(|error| AppError::new("io", error.to_string()))?;
+        usermods::add(&paths::user_mods_dir(), &mod_scopes(&state.servers), &path).map_err(message_error("user_mods"))?;
+    }
+    user_mods_view_async(&state).await
+}
+
+#[tauri::command]
+async fn move_user_mod(file: String, from: String, to: String, state: State<'_, AppState>) -> Result<UserModsView, AppError> {
+    require_game_closed(&state)?;
+    usermods::move_to(&paths::user_mods_dir(), &mod_scopes(&state.servers), &file, &from, &to).map_err(message_error("user_mods"))?;
+    user_mods_view_async(&state).await
+}
+
+#[tauri::command]
+async fn remove_user_mod(file: String, scope: String, state: State<'_, AppState>) -> Result<UserModsView, AppError> {
+    require_game_closed(&state)?;
+    usermods::remove(&paths::user_mods_dir(), &mod_scopes(&state.servers), &file, &scope).map_err(message_error("user_mods"))?;
+    user_mods_view_async(&state).await
+}
+
 #[tauri::command]
 async fn get_state(state: State<'_, AppState>) -> Result<AppView, AppError> {
     Ok(state.view())
@@ -411,9 +563,7 @@ async fn launch(app: AppHandle, state: State<'_, AppState>) -> Result<AppView, A
     }
 
     let profile = paths::profiles_dir().join(&server.id);
-    let others: Vec<PathBuf> =
-        profile_dirs(&state.servers).into_iter().filter(|dir| *dir != profile).collect();
-    profile::prepare(&profile, paths::default_game_data_dir().as_deref(), &others).map_err(AppError::io)?;
+    prepare_profile(&state.servers, &server.id).map_err(AppError::io)?;
 
     let logs = profile.join("Logs");
     fs::create_dir_all(&logs).map_err(AppError::io)?;
@@ -493,6 +643,16 @@ fn main() {
             select_server,
             update_settings,
             ping_servers,
+            list_screenshots,
+            screenshot_thumbnail,
+            delete_screenshot,
+            open_screenshots_folder,
+            get_client_settings,
+            set_client_setting,
+            list_user_mods,
+            add_user_mod,
+            move_user_mod,
+            remove_user_mod,
             sync_mods,
             fetch_news,
             fetch_article,

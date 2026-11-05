@@ -15,13 +15,15 @@
 
   <header class="titlebar" data-tauri-drag-region>
     <div class="brand" data-tauri-drag-region>
-      <span class="brand-name" data-tauri-drag-region>Alegacy</span>
+      <span class="brand-name" data-tauri-drag-region>Alegacy Launcher <span class="brand-version" id="brand-version" data-tauri-drag-region></span></span>
     </div>
 
     <nav class="nav" aria-label="Разделы">
       <button class="nav-link" data-target="home" aria-current="page">Главная</button>
       <button class="nav-link" data-target="news">Новости</button>
       <button class="nav-link" data-target="cosmetics">Косметика</button>
+      <button class="nav-link" data-target="screenshots">Скриншоты</button>
+      <button class="nav-link" data-target="mods">Моды</button>
       <button class="nav-link" data-target="settings">Настройки</button>
     </nav>
 
@@ -86,6 +88,22 @@
       <div class="settings-wrap">
         <h1 class="page-title">Настройки</h1>
 
+        <div class="chips settings-tabs">
+          <button class="chip" data-settings-tab="launcher" aria-pressed="true">Лаунчер</button>
+          <button class="chip" data-settings-tab="game" aria-pressed="false">Игра</button>
+        </div>
+
+        <div id="settings-game" hidden>
+          <div class="game-settings-bar">
+            <input class="input" id="game-settings-search" type="search" placeholder="Поиск настройки" aria-label="Поиск настройки">
+            <label class="game-settings-both"><input type="checkbox" class="toggle" id="game-settings-both" checked> Для обоих серверов</label>
+          </div>
+          <p class="news-note" id="game-settings-note" hidden>Закройте игру, чтобы менять настройки: при выходе она перезапишет их своими.</p>
+          <div id="game-settings-list"></div>
+        </div>
+
+        <div id="settings-launcher">
+
         <section class="settings-group">
           <h2>Игра</h2>
 
@@ -128,6 +146,31 @@
             <input type="checkbox" class="toggle" id="embers">
           </div>
         </section>
+        </div>
+      </div>
+    </section>
+
+    <section class="page page-screenshots" id="page-screenshots" data-page="screenshots" hidden>
+      <div class="page-head">
+        <h1 class="page-title">Скриншоты</h1>
+        <button class="btn btn-ghost" id="shots-open">Открыть папку</button>
+      </div>
+      <p class="news-note" id="shots-empty" hidden>Скриншотов пока нет. В игре они делаются клавишей F12.</p>
+      <div class="shots-grid" id="shots-grid"></div>
+    </section>
+
+    <section class="page page-mods" id="page-mods" data-page="mods" hidden>
+      <div class="settings-wrap">
+        <div class="page-head">
+          <h1 class="page-title">Мои моды</h1>
+          <div class="page-head-actions">
+            <button class="btn btn-ghost" id="mods-catalog">Каталог модов</button>
+            <button class="btn btn-primary" id="mods-add">Добавить мод</button>
+          </div>
+        </div>
+        <p class="mods-hint">Здесь только ваши клиентские моды, обновление сборки сервера их не трогает. Сервер может запретить отдельные моды, тогда игра отключит их при входе.</p>
+        <p class="news-note" id="mods-empty" hidden>Своих модов пока нет.</p>
+        <div class="settings-group" id="mods-list" hidden></div>
       </div>
     </section>
   </main>
@@ -167,6 +210,18 @@
         <button type="submit" value="ok" class="btn btn-primary" id="confirm-ok"></button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Просмотр скриншота -->
+  <dialog class="shot-viewer" id="shot-viewer" aria-label="Просмотр скриншота">
+    <img id="shot-image" alt="" tabindex="-1" autofocus>
+    <button class="shot-nav shot-prev" id="shot-prev" aria-label="Предыдущий">‹</button>
+    <button class="shot-nav shot-next" id="shot-next" aria-label="Следующий">›</button>
+    <div class="shot-bar">
+      <span class="shot-name" id="shot-name"></span>
+      <button class="btn btn-danger" id="shot-delete">Удалить</button>
+      <button class="btn btn-ghost" id="shot-close">Закрыть</button>
+    </div>
   </dialog>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
