@@ -339,7 +339,7 @@ mod tests {
     fn real_folder_lists_the_same_mods_as_the_site() {
         let folder = DriveFolder { id: "1wHL4i3jfuGCOgZPWNWkfgdAhchpNNVpj".into() };
         let files = folder.list().unwrap();
-        let archive = mods::HttpArchive { url: "https://alegacy.online/mods/download/AshenLegacy-mods.zip".into() };
+        let archive = mods::HttpArchive { url: "https://alegacy.online/mods/download/AshenLegacy-mods.zip".into(), password: None };
         let mut site: Vec<String> = mods::read_directory(&archive).unwrap().into_iter().map(|entry| entry.name).collect();
         let mut drive: Vec<String> = files.iter().map(|file| file.name.clone()).collect();
         site.sort();

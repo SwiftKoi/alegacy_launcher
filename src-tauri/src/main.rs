@@ -47,6 +47,9 @@ struct ServerConfig {
     proxy_address: Option<String>,
     #[serde(default)]
     mods_archive: Option<String>,
+    /// Архив модов закрыт паролем игрового сервера.
+    #[serde(default)]
+    mods_password: bool,
     /// Папка на Google Диске на случай, если сайт недоступен.
     #[serde(default)]
     mods_folder: Option<String>,
@@ -532,6 +535,15 @@ async fn sync_mods(app: AppHandle, state: State<'_, AppState>) -> Result<mods::S
     let server = state.servers.iter().find(|server| server.id == selected);
     let archive = server.and_then(|server| server.mods_archive.clone());
     let folder = server.and_then(|server| server.mods_folder.clone());
+    let password = if server.is_some_and(|server| server.mods_password) {
+        let saved = state.settings.lock().unwrap().server_passwords.get(&selected).cloned();
+        if archive.is_some() && saved.is_none() {
+            return Err(AppError::new("mods_password", "Не указан пароль сервера"));
+        }
+        saved
+    } else {
+        None
+    };
     let Some(url) = archive else {
         return Ok(mods::Summary::default());
     };
@@ -551,7 +563,7 @@ async fn sync_mods(app: AppHandle, state: State<'_, AppState>) -> Result<mods::S
                 let _ = app.emit("mods-progress", progress);
             }
         };
-        mods::sync(&mods::HttpArchive { url }, &profile, &mut emit).or_else(|site_error| match folder {
+        mods::sync(&mods::HttpArchive { url, password }, &profile, &mut emit).or_else(|site_error| match folder {
             Some(id) => modsdrive::sync(&modsdrive::DriveFolder { id }, &profile, &mut emit)
                 .map_err(|drive_error| format!("Сайт: {site_error}. Google Диск: {drive_error}")),
             None => Err(site_error),
@@ -562,7 +574,10 @@ async fn sync_mods(app: AppHandle, state: State<'_, AppState>) -> Result<mods::S
     result
         .map_err(|error| error.to_string())
         .and_then(|result| result)
-        .map_err(|message| AppError::new("mods_sync", message))
+        .map_err(|message| {
+            let code = if message == mods::PASSWORD_REJECTED { "mods_password" } else { "mods_sync" };
+            AppError::new(code, message)
+        })
 }
 
 #[tauri::command]

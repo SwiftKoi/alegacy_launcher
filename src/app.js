@@ -555,6 +555,13 @@ async function syncMods() {
     else if (updated || removed) toast(`Моды обновлены: ${updated + removed}`);
     return true;
   } catch (error) {
+    if (error.code === 'mods_password') {
+      return confirmAction({
+        title: 'Нужен пароль сервера',
+        text: `${error.message}. Укажите его в настройках лаунчера: он нужен и для скачивания модов. Можно запустить игру с уже скачанными модами, но сервер может не пустить.`,
+        ok: 'Запустить так',
+      });
+    }
     return confirmAction({
       title: 'Не удалось обновить моды',
       text: `${error.message || error}. Можно запустить игру с уже скачанными модами, но сервер может не пустить или игра поведёт себя странно.`,

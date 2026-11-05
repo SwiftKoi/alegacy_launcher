@@ -31,6 +31,22 @@ pub trait Source {
 
 pub struct HttpArchive {
     pub url: String,
+    /// Пароль игрового сервера, если его моды закрыты от посторонних.
+    pub password: Option<String>,
+}
+
+/// Такой текст ошибки значит, что сервер не принял пароль и спрашивать надо игрока.
+pub const PASSWORD_REJECTED: &str = "Сервер не принял пароль";
+
+/// В заголовке допустимы только простые символы, а пароль может быть любым.
+fn encode_header(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (byte as char).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 impl HttpArchive {
@@ -40,7 +56,15 @@ impl HttpArchive {
             .timeout_connect(Duration::from_secs(20))
             .timeout_read(Duration::from_secs(30))
             .build();
-        let response = agent.get(&self.url).set("Range", range).call().map_err(|error| error.to_string())?;
+        let mut request = agent.get(&self.url).set("Range", range);
+        if let Some(password) = &self.password {
+            request = request.set("X-Server-Password", &encode_header(password));
+        }
+        let response = request.call().map_err(|error| match error {
+            ureq::Error::Status(401, _) => PASSWORD_REJECTED.to_string(),
+            ureq::Error::Status(429, _) => "Слишком много неверных паролей. Подождите 10 минут".to_string(),
+            other => other.to_string(),
+        })?;
         // Иначе сервер пришлёт весь архив с начала, и это окажется не тот файл.
         if response.status() != 206 {
             return Err("Сайт не поддержал частичную загрузку".into());
@@ -332,6 +356,12 @@ pub fn sync(source: &dyn Source, profile: &Path, progress: &mut dyn FnMut(Progre
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn password_is_safe_for_a_header() {
+        assert_eq!(encode_header("aZ09-_.~"), "aZ09-_.~");
+        assert_eq!(encode_header("a b:ё"), "a%20b%3A%D1%91");
+    }
     use std::cell::Cell;
     use tempfile::tempdir;
 
@@ -544,7 +574,7 @@ mod tests {
     #[ignore = "скачивает настоящий архив с сайта"]
     fn syncs_live_archive() {
         let dir = tempdir().unwrap();
-        let source = HttpArchive { url: "https://alegacy.online/mods/download/AshenLegacy-mods.zip".into() };
+        let source = HttpArchive { url: "https://alegacy.online/mods/download/AshenLegacy-mods.zip".into(), password: None };
         let first = run(&source, dir.path()).unwrap();
         println!("first: {first:?}");
         assert!(first.updated > 0);
