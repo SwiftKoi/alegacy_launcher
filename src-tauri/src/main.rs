@@ -2,7 +2,9 @@
 
 mod desktop;
 mod game;
+mod news;
 mod paths;
+mod ping;
 mod profile;
 mod settings;
 
@@ -18,16 +20,20 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
 
 const SERVERS: &str = include_str!("../servers.json");
 /// Если игра закрылась быстрее, она не успела открыть свой лог: причину ищем в выводе процесса.
 const QUICK_EXIT_SECONDS: u64 = 15;
 
 #[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ServerConfig {
     id: String,
     name: String,
     address: String,
+    #[serde(default)]
+    proxy_address: Option<String>,
     restricted: bool,
 }
 
@@ -37,9 +43,18 @@ struct ServerView {
     id: String,
     name: String,
     address: String,
+    direct_address: String,
+    proxy_address: Option<String>,
     restricted: bool,
     access: bool,
     has_password: bool,
+}
+
+#[derive(Serialize)]
+struct PingView {
+    id: String,
+    direct: Option<u32>,
+    proxy: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -64,6 +79,7 @@ struct AppView {
 struct PublicSettings {
     selected_server: String,
     minimize_on_launch: bool,
+    use_proxy: bool,
     launch_args: String,
     embers: bool,
 }
@@ -132,6 +148,8 @@ impl AppState {
             id: server.id.clone(),
             name: server.name.clone(),
             address: resolved_address(server, settings),
+            direct_address: resolved_address(server, &Settings { use_proxy: false, ..settings.clone() }),
+            proxy_address: server.proxy_address.clone(),
             restricted: server.restricted,
             access: has_access(server, settings),
             has_password: settings.server_passwords.contains_key(&server.id),
@@ -150,6 +168,7 @@ impl AppState {
             settings: PublicSettings {
                 selected_server: settings.selected_server,
                 minimize_on_launch: settings.minimize_on_launch,
+                use_proxy: settings.use_proxy,
                 launch_args: settings.launch_args,
                 embers: settings.embers,
             },
@@ -159,7 +178,15 @@ impl AppState {
 }
 
 fn resolved_address(server: &ServerConfig, settings: &Settings) -> String {
-    settings.server_addresses.get(&server.id).cloned().unwrap_or_else(|| server.address.clone())
+    if let Some(address) = settings.server_addresses.get(&server.id) {
+        return address.clone();
+    }
+    server
+        .proxy_address
+        .as_ref()
+        .filter(|_| settings.use_proxy)
+        .unwrap_or(&server.address)
+        .clone()
 }
 
 /// Пока нет входа через сайт, доступ задаётся локально. Реально пускает или нет только whitelist сервера.
@@ -202,7 +229,7 @@ async fn choose_game_folder(app: AppHandle, state: State<'_, AppState>) -> Resul
 }
 
 #[tauri::command]
-async fn select_server(id: String, state: State<'_, AppState>) -> Result<AppView, AppError> {
+async fn select_server(id: String, proxy: Option<bool>, state: State<'_, AppState>) -> Result<AppView, AppError> {
     let server = state
         .servers
         .iter()
@@ -212,7 +239,13 @@ async fn select_server(id: String, state: State<'_, AppState>) -> Result<AppView
     if !allowed {
         return Err(AppError::new("no_access", "Нет доступа к этому серверу"));
     }
-    state.store(|settings| settings.selected_server = id)?;
+    let use_proxy = server.proxy_address.is_some().then(|| proxy.unwrap_or(false));
+    state.store(|settings| {
+        settings.selected_server = id;
+        if let Some(value) = use_proxy {
+            settings.use_proxy = value;
+        }
+    })?;
     Ok(state.view())
 }
 
@@ -230,6 +263,72 @@ async fn update_settings(patch: SettingsPatch, state: State<'_, AppState>) -> Re
         }
     })?;
     Ok(state.view())
+}
+
+#[tauri::command]
+async fn ping_servers(state: State<'_, AppState>) -> Result<Vec<PingView>, AppError> {
+    let settings = state.settings.lock().unwrap().clone();
+    let direct_settings = Settings { use_proxy: false, ..settings.clone() };
+    let proxy_settings = Settings { use_proxy: true, ..settings };
+    let targets: Vec<(String, String, Option<String>)> = state
+        .servers
+        .iter()
+        .filter(|server| !resolved_address(server, &direct_settings).is_empty())
+        .map(|server| {
+            let proxy = server.proxy_address.as_ref().map(|_| resolved_address(server, &proxy_settings));
+            (server.id.clone(), resolved_address(server, &direct_settings), proxy)
+        })
+        .collect();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        thread::scope(|scope| {
+            let jobs: Vec<_> = targets
+                .iter()
+                .map(|(id, direct, proxy)| {
+                    let direct = scope.spawn(|| ping::measure(direct));
+                    let proxy = scope.spawn(|| proxy.as_deref().and_then(ping::measure));
+                    (id, direct, proxy)
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|(id, direct, proxy)| PingView {
+                    id: id.clone(),
+                    direct: direct.join().unwrap_or(None),
+                    proxy: proxy.join().unwrap_or(None),
+                })
+                .collect()
+        })
+    })
+    .await
+    .map_err(|error| AppError::new("ping", error.to_string()))
+}
+
+#[tauri::command]
+async fn fetch_news() -> Result<news::NewsView, AppError> {
+    tauri::async_runtime::spawn_blocking(|| news::latest(&paths::launcher_dir().join("news-cache.json")))
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| AppError::new("news_unavailable", "Не удалось загрузить новости"))
+}
+
+#[tauri::command]
+async fn fetch_article(id: u32) -> Result<serde_json::Value, AppError> {
+    tauri::async_runtime::spawn_blocking(move || news::article(id))
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result)
+        .map_err(|message| AppError::new("article_unavailable", message))
+}
+
+#[tauri::command]
+fn open_url(url: String, app: AppHandle) -> Result<(), AppError> {
+    if !news::is_web_url(&url) {
+        return Err(AppError::new("bad_url", "Такую ссылку открыть нельзя"));
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|error| AppError::new("open_failed", error.to_string()))
 }
 
 #[tauri::command]
@@ -345,12 +444,17 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(AppState { settings: Mutex::new(settings), servers, running: Mutex::new(None), version: Mutex::new(None) })
         .invoke_handler(tauri::generate_handler![
             get_state,
             choose_game_folder,
             select_server,
             update_settings,
+            ping_servers,
+            fetch_news,
+            fetch_article,
+            open_url,
             set_server_password,
             launch
         ])
@@ -364,6 +468,21 @@ mod tests {
 
     fn servers() -> Vec<ServerConfig> {
         serde_json::from_str(SERVERS).unwrap()
+    }
+
+    #[test]
+    fn proxy_changes_address_only_for_server_that_has_one() {
+        let servers = servers();
+        let (main, test) = (&servers[0], &servers[1]);
+        let mut settings = Settings::default();
+        assert_eq!(resolved_address(main, &settings), "5.231.108.228");
+
+        settings.use_proxy = true;
+        assert_eq!(resolved_address(main, &settings), "185.180.230.242");
+        assert_eq!(resolved_address(test, &settings), test.address);
+
+        settings.server_addresses.insert("main".into(), "127.0.0.1:1".into());
+        assert_eq!(resolved_address(main, &settings), "127.0.0.1:1");
     }
 
     #[test]

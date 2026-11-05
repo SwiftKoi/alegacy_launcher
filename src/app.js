@@ -47,6 +47,7 @@ function showPage(name) {
     if (b.dataset.target === name) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   });
+  if (name === 'news') renderArticle();
 }
 
 document.addEventListener('click', (e) => {
@@ -105,61 +106,171 @@ function confirmAction({ title, text, ok, cancel = true }) {
 
 /* ---------- Новости ---------- */
 
+const SITE = 'https://alegacy.online';
+
+let news = null;
+let newsFailed = false;
 let newsFilter = 'all';
-let currentNewsId = window.NEWS[0].id;
+let currentNewsId = null;
+let renderedNewsId = null;
+const articleBodies = new Map();
+
+const newsTag = (n) => n.category || 'Новости';
+const newsDate = (n) => formatDate(n.created * 1000);
+const findNews = (id) => (news || []).find((n) => String(n.id) === String(id));
+const newsPageOpen = () => document.body.dataset.page === 'news';
+
+function newsStatusText() {
+  return newsFailed ? 'Не удалось загрузить новости. Проверьте подключение к интернету.' : 'Загружаем новости…';
+}
 
 function renderHomeNews() {
-  $('#home-news-list').innerHTML = window.NEWS.slice(0, 3).map((n) => `
+  $('#home-news-list').innerHTML = news
+    ? news.slice(0, 3).map((n) => `
     <li class="home-news-item">
       <button data-news="${n.id}">
-        <span class="meta">${formatDate(n.date)}, ${escapeHtml(n.tag.toLowerCase())}</span>
+        <span class="meta">${newsDate(n)}, ${escapeHtml(newsTag(n).toLowerCase())}</span>
         <span class="title">${escapeHtml(n.title)}</span>
       </button>
-    </li>`).join('');
+    </li>`).join('')
+    : `<li class="news-note">${newsStatusText()}</li>`;
 }
 
 function renderNewsFilters() {
-  const tags = ['all', ...new Set(window.NEWS.map((n) => n.tag))];
+  const tags = ['all', ...new Set((news || []).map(newsTag))];
   $('#news-filters').innerHTML = tags.map((t) => `
     <button class="chip" data-tag="${escapeHtml(t)}" aria-pressed="${t === newsFilter}">${t === 'all' ? 'Все' : escapeHtml(t)}</button>`).join('');
 }
 
 function renderNewsList() {
-  const items = window.NEWS.filter((n) => newsFilter === 'all' || n.tag === newsFilter);
+  if (!news) {
+    $('#news-list').innerHTML = `<li class="news-note">${newsStatusText()}</li>`;
+    return;
+  }
+  const items = news.filter((n) => newsFilter === 'all' || newsTag(n) === newsFilter);
   $('#news-list').innerHTML = items.map((n) => `
     <li class="news-item">
-      <button data-news="${n.id}" aria-current="${n.id === currentNewsId}">
-        <span class="meta"><span>${formatDate(n.date)}</span><span class="tag">${escapeHtml(n.tag)}</span></span>
+      <button data-news="${n.id}" aria-current="${String(n.id) === String(currentNewsId)}">
+        <span class="meta"><span>${newsDate(n)}</span><span class="tag">${escapeHtml(newsTag(n))}</span></span>
         <span class="title">${escapeHtml(n.title)}</span>
       </button>
     </li>`).join('');
 }
 
+/* Текст статьи приходит как HTML. В окно попадают только известные теги и проверенные ссылки. */
+const ARTICLE_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'UL', 'OL', 'LI', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'BLOCKQUOTE', 'CODE', 'PRE', 'BR', 'HR', 'A', 'IMG']);
+const ARTICLE_DROPPED = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'FORM', 'VIDEO', 'AUDIO']);
+
+function articleImageUrl(src) {
+  if (/^https?:\/\//i.test(src)) return src;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(src)) return null;
+  return `${SITE}/${src.replace(/^(\.{0,2}\/)+/, '')}`;
+}
+
+function articleLinkUrl(href) {
+  const wiki = href.match(/^alegacywiki:([^/]*)\/(.*)$/i);
+  if (wiki) return `${SITE}/wiki/?c=${encodeURIComponent(wiki[1])}&p=${encodeURIComponent(wiki[2])}`;
+  const article = href.match(/^alegacyarticle:(\d+)$/i);
+  if (article) return `${SITE}/articles/view/${article[1]}`;
+  if (/^https?:\/\//i.test(href)) return href;
+  if (href.startsWith('/') && !href.startsWith('//')) return SITE + href;
+  return null;
+}
+
+function copyArticleNodes(from, to) {
+  for (const node of from.childNodes) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      to.append(node.textContent);
+    } else if (node.nodeType === Node.ELEMENT_NODE && !ARTICLE_DROPPED.has(node.tagName)) {
+      if (!ARTICLE_TAGS.has(node.tagName)) {
+        copyArticleNodes(node, to);
+        continue;
+      }
+      const copy = document.createElement(node.tagName);
+      if (node.tagName === 'IMG') {
+        const src = articleImageUrl(node.getAttribute('src') || '');
+        if (!src) continue;
+        copy.src = src;
+        copy.alt = node.getAttribute('alt') || '';
+        copy.loading = 'lazy';
+      }
+      if (node.tagName === 'A') {
+        const href = articleLinkUrl(node.getAttribute('href') || '');
+        if (href) copy.href = href;
+      }
+      copyArticleNodes(node, copy);
+      to.append(copy);
+    }
+  }
+}
+
+function fillArticleBody(html) {
+  const host = $('#article-body');
+  if (!host) return;
+  host.textContent = '';
+  copyArticleNodes(new DOMParser().parseFromString(html, 'text/html').body, host);
+}
+
+async function loadArticleBody(id) {
+  const cached = articleBodies.get(id);
+  if (cached) {
+    fillArticleBody(cached);
+    return;
+  }
+  try {
+    const { contentHtml } = await invoke('fetch_article', { id: Number(id) });
+    articleBodies.set(id, contentHtml);
+    if (String(currentNewsId) === String(id)) fillArticleBody(contentHtml);
+  } catch {
+    if (String(currentNewsId) !== String(id)) return;
+    $('#article-body').innerHTML = `<p>${escapeHtml(findNews(id).excerpt)}…</p><p class="news-empty">Полный текст загрузить не удалось.</p>`;
+  }
+}
+
 function renderArticle() {
-  const n = window.NEWS.find((x) => x.id === currentNewsId);
+  const n = findNews(currentNewsId);
   const el = $('#news-article');
+  renderedNewsId = n ? n.id : null;
   if (!n) {
-    el.innerHTML = '<p class="news-empty">Выберите новость в списке слева.</p>';
+    el.innerHTML = `<p class="news-empty">${news ? 'Выберите новость в списке слева.' : newsStatusText()}</p>`;
     return;
   }
   el.innerHTML = `
-    <div class="meta"><span>${formatDate(n.date)}</span><span class="tag">${escapeHtml(n.tag)}</span></div>
+    <div class="meta"><span>${newsDate(n)}</span><span class="tag">${escapeHtml(newsTag(n))}</span></div>
     <h2>${escapeHtml(n.title)}</h2>
-    <p class="lede">${escapeHtml(n.summary)}</p>
-    ${n.body.map((p) => `<p>${escapeHtml(p)}</p>`).join('')}`;
+    <div class="article-body" id="article-body"><p class="news-empty">Загружаем статью…</p></div>
+    <a class="btn btn-ghost article-site-link" href="${escapeHtml(SITE + n.url)}">Читать на сайте</a>`;
   el.scrollTop = 0;
+  loadArticleBody(n.id);
 }
 
 function openNews(id) {
   currentNewsId = id;
-  const n = window.NEWS.find((x) => x.id === id);
-  if (newsFilter !== 'all' && n.tag !== newsFilter) {
+  const n = findNews(id);
+  if (n && newsFilter !== 'all' && newsTag(n) !== newsFilter) {
     newsFilter = 'all';
     renderNewsFilters();
   }
   renderNewsList();
-  renderArticle();
   showPage('news');
+}
+
+async function refreshNews() {
+  let offline = false;
+  try {
+    const view = await invoke('fetch_news');
+    news = view.articles;
+    offline = view.offline;
+    newsFailed = false;
+    if (!findNews(currentNewsId)) currentNewsId = news.length ? news[0].id : null;
+  } catch {
+    newsFailed = !news;
+  }
+  renderHomeNews();
+  renderNewsFilters();
+  renderNewsList();
+  if (newsPageOpen() && String(renderedNewsId) !== String(currentNewsId)) renderArticle();
+  if (offline) toast('Нет связи с сайтом, показаны сохранённые новости');
 }
 
 document.addEventListener('click', (e) => {
@@ -173,6 +284,19 @@ $('#news-filters').addEventListener('click', (e) => {
   newsFilter = chip.dataset.tag;
   renderNewsFilters();
   renderNewsList();
+});
+
+$('#news-article').addEventListener('click', (e) => {
+  const link = e.target.closest('a');
+  if (!link) return;
+  e.preventDefault();
+  if (!link.href) return;
+  const known = link.href.match(/\/articles\/view\/(\d+)/);
+  if (known && findNews(known[1]) && !link.classList.contains('article-site-link')) {
+    openNews(known[1]);
+    return;
+  }
+  invoke('open_url', { url: link.href }).catch((error) => toast(error.message || String(error)));
 });
 
 /* ---------- Косметика: пока только витрина, покупки появятся вместе с рунами ---------- */
@@ -245,10 +369,46 @@ $('#shop-grid').addEventListener('click', (e) => {
 
 const selectedServer = () => app.servers.find((s) => s.id === app.settings.selectedServer);
 
-function serverMeta(server) {
+const usesProxy = (server) => Boolean(app.settings.useProxy && server.proxyAddress);
+
+/* У сервера с прокси две строки: адрес другой, а моды и настройки те же. */
+function serverRoutes(server) {
+  const direct = { server, proxy: false, name: server.name, address: server.directAddress };
+  if (!server.proxyAddress) return [direct];
+  return [direct, { server, proxy: true, name: `${server.name}, прокси в России`, address: server.proxyAddress }];
+}
+
+function routeMeta({ server, proxy, address }) {
   if (!server.access) return `${LOCK_SVG}Нет доступа`;
-  if (!server.address) return 'Адрес не задан';
-  return escapeHtml(server.address);
+  if (!address) return 'Адрес не задан';
+  return `${escapeHtml(address)}<span data-ping="${escapeHtml(server.id)}" data-route="${proxy ? 'proxy' : 'direct'}"></span>`;
+}
+
+/* Пинг не влияет на запуск, поэтому ошибки замера просто оставляют прошлые цифры. */
+let pings = {};
+let pingBusy = false;
+
+const pingText = (ms) => (ms === null ? 'нет ответа' : `${ms} мс`);
+
+function renderPing() {
+  $$('[data-ping]').forEach((el) => {
+    const ping = pings[el.dataset.ping];
+    el.textContent = ping ? `· ${pingText(ping[el.dataset.route])}` : '';
+  });
+}
+
+async function refreshPing() {
+  if (pingBusy || document.hidden || app.runningServer) return;
+  pingBusy = true;
+  try {
+    const list = await invoke('ping_servers');
+    pings = Object.fromEntries(list.map((p) => [p.id, p]));
+    renderPing();
+  } catch {
+    // Следующий замер будет через полминуты.
+  } finally {
+    pingBusy = false;
+  }
 }
 
 function setServerMenu(open) {
@@ -258,18 +418,23 @@ function setServerMenu(open) {
 
 function renderServers() {
   const toggle = $('#server-toggle');
-  $('#server-current').textContent = selectedServer().name;
+  const current = selectedServer();
+  const proxied = usesProxy(current);
+  $('#server-current').textContent = proxied ? `${current.name}, прокси` : current.name;
   toggle.disabled = Boolean(app.runningServer);
   if (app.runningServer) setServerMenu(false);
-  $('#server-menu').innerHTML = app.servers.map((s) => `
+  $('#server-menu').innerHTML = app.servers.flatMap(serverRoutes).map((route) => `
     <li role="presentation">
-      <button class="server-option" role="option" data-server="${escapeHtml(s.id)}"
-        aria-selected="${s.id === app.settings.selectedServer}"
-        ${s.access ? '' : 'data-locked aria-disabled="true"'}>
-        <span class="server-option-name">${escapeHtml(s.name)}</span>
-        <span class="server-option-meta">${serverMeta(s)}</span>
+      <button class="server-option" role="option" data-server="${escapeHtml(route.server.id)}" data-proxy="${route.proxy}"
+        aria-selected="${route.server === current && route.proxy === proxied}"
+        ${route.server.access ? '' : 'data-locked aria-disabled="true"'}>
+        <span class="server-option-name">${escapeHtml(route.name)}</span>
+        <span class="server-option-meta">${routeMeta(route)}</span>
       </button>
     </li>`).join('');
+  $('#current-ping').dataset.ping = current.id;
+  $('#current-ping').dataset.route = proxied ? 'proxy' : 'direct';
+  renderPing();
 }
 
 $('#server-toggle').addEventListener('click', () => setServerMenu($('#server-menu').hidden));
@@ -283,7 +448,9 @@ $('#server-menu').addEventListener('click', (e) => {
   }
   setServerMenu(false);
   $('#server-toggle').focus();
-  if (option.dataset.server !== app.settings.selectedServer) call('select_server', { id: option.dataset.server });
+  if (option.getAttribute('aria-selected') !== 'true') {
+    call('select_server', { id: option.dataset.server, proxy: option.dataset.proxy === 'true' });
+  }
 });
 
 document.addEventListener('click', (e) => {
@@ -401,11 +568,16 @@ $('#server-passwords').addEventListener('click', async (e) => {
 /* ---------- Старт ---------- */
 
 spawnEmbers();
+refreshNews();
+setInterval(refreshNews, 10 * 60 * 1000);
 renderHomeNews();
 renderNewsFilters();
 renderNewsList();
-renderArticle();
 renderShopFilters();
 renderShopGrid();
 renderShopDetail();
-invoke('get_state').then(apply);
+invoke('get_state').then((view) => {
+  apply(view);
+  refreshPing();
+  setInterval(refreshPing, 30000);
+});
