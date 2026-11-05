@@ -90,6 +90,8 @@ pub struct Progress {
 pub struct Summary {
     pub updated: usize,
     pub removed: usize,
+    /// Сайт не ответил, моды сверены с запасной копией.
+    pub fallback: bool,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -247,6 +249,14 @@ fn save_state(path: &Path, managed: BTreeSet<String>) -> Result<(), String> {
     fs::write(path, bytes).map_err(|error| error.to_string())
 }
 
+/// Запасной источник только добавляет файлы к списку тех, что поставил сам лаунчер.
+pub fn remember_managed(profile: &Path, names: impl Iterator<Item = String>) -> Result<(), String> {
+    let path = profile.join("mods-state.json");
+    let mut managed = load_state(&path).managed;
+    managed.extend(names);
+    save_state(&path, managed)
+}
+
 /// Приводит `Mods` профиля к архиву. Файл заменяется только после проверки, а удаляются лишь моды,
 /// которые поставил сам лаунчер: то, что игрок положил в папку, остаётся.
 pub fn sync(source: &dyn Source, profile: &Path, progress: &mut dyn FnMut(Progress)) -> Result<Summary, String> {
@@ -316,7 +326,7 @@ pub fn sync(source: &dyn Source, profile: &Path, progress: &mut dyn FnMut(Progre
     }
     save_state(&state_path, wanted)?;
     let _ = fs::remove_dir_all(&temp);
-    Ok(Summary { updated: stale.len(), removed })
+    Ok(Summary { updated: stale.len(), removed, fallback: false })
 }
 
 #[cfg(test)]
@@ -416,7 +426,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let source = archive(&[("a.zip", b"first"), ("b.zip", b"second")]);
 
-        assert_eq!(run(&source, dir.path()).unwrap(), Summary { updated: 2, removed: 0 });
+        assert_eq!(run(&source, dir.path()).unwrap(), Summary { updated: 2, removed: 0, fallback: false });
         assert_eq!(fs::read(dir.path().join("Mods/b.zip")).unwrap(), b"second");
         assert_eq!(run(&source, dir.path()).unwrap(), Summary::default());
         assert!(!dir.path().join(".mods-download").exists());
@@ -483,7 +493,7 @@ mod tests {
 
         let summary = run(&archive(&[("keep.zip", b"keep")]), dir.path()).unwrap();
 
-        assert_eq!(summary, Summary { updated: 0, removed: 1 });
+        assert_eq!(summary, Summary { updated: 0, removed: 1, fallback: false });
         assert!(!dir.path().join("Mods/old_1.0.zip").exists());
         assert!(dir.path().join("Mods/player.zip").exists());
     }

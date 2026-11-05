@@ -550,8 +550,9 @@ async function syncMods() {
   renderServers();
   renderDock();
   try {
-    const { updated, removed } = await invoke('sync_mods');
-    if (updated || removed) toast(`Моды обновлены: ${updated + removed}`);
+    const { updated, removed, fallback } = await invoke('sync_mods');
+    if (fallback) toast(`Сайт недоступен, моды сверены с Google Диском. Обновлено: ${updated}`);
+    else if (updated || removed) toast(`Моды обновлены: ${updated + removed}`);
     return true;
   } catch (error) {
     return confirmAction({

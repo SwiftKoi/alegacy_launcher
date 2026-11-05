@@ -4,6 +4,7 @@ mod client_settings;
 mod desktop;
 mod game;
 mod mods;
+mod modsdrive;
 mod news;
 mod paths;
 mod ping;
@@ -46,6 +47,9 @@ struct ServerConfig {
     proxy_address: Option<String>,
     #[serde(default)]
     mods_archive: Option<String>,
+    /// Папка на Google Диске на случай, если сайт недоступен.
+    #[serde(default)]
+    mods_folder: Option<String>,
     /// Есть в общем списке серверов Vintage Story, поэтому видно его онлайн.
     #[serde(default)]
     listed: bool,
@@ -525,7 +529,9 @@ async fn ping_servers(state: State<'_, AppState>) -> Result<Vec<PingView>, AppEr
 #[tauri::command]
 async fn sync_mods(app: AppHandle, state: State<'_, AppState>) -> Result<mods::Summary, AppError> {
     let selected = state.settings.lock().unwrap().selected_server.clone();
-    let archive = state.servers.iter().find(|server| server.id == selected).and_then(|server| server.mods_archive.clone());
+    let server = state.servers.iter().find(|server| server.id == selected);
+    let archive = server.and_then(|server| server.mods_archive.clone());
+    let folder = server.and_then(|server| server.mods_folder.clone());
     let Some(url) = archive else {
         return Ok(mods::Summary::default());
     };
@@ -539,11 +545,16 @@ async fn sync_mods(app: AppHandle, state: State<'_, AppState>) -> Result<mods::S
     let profile = paths::profiles_dir().join(&selected);
     let result = tauri::async_runtime::spawn_blocking(move || {
         let mut last = Instant::now();
-        mods::sync(&mods::HttpArchive { url }, &profile, &mut |progress| {
+        let mut emit = |progress: mods::Progress| {
             if progress.phase != "download" || last.elapsed().as_millis() >= 100 || progress.done == progress.total {
                 last = Instant::now();
                 let _ = app.emit("mods-progress", progress);
             }
+        };
+        mods::sync(&mods::HttpArchive { url }, &profile, &mut emit).or_else(|site_error| match folder {
+            Some(id) => modsdrive::sync(&modsdrive::DriveFolder { id }, &profile, &mut emit)
+                .map_err(|drive_error| format!("Сайт: {site_error}. Google Диск: {drive_error}")),
+            None => Err(site_error),
         })
     })
     .await;
