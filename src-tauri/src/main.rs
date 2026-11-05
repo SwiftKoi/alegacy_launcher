@@ -1,0 +1,387 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod desktop;
+mod game;
+mod paths;
+mod profile;
+mod settings;
+
+use serde::{Deserialize, Serialize};
+use settings::Settings;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Mutex,
+    thread,
+    time::Instant,
+};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+
+const SERVERS: &str = include_str!("../servers.json");
+/// Если игра закрылась быстрее, она не успела открыть свой лог: причину ищем в выводе процесса.
+const QUICK_EXIT_SECONDS: u64 = 15;
+
+#[derive(Clone, Deserialize)]
+struct ServerConfig {
+    id: String,
+    name: String,
+    address: String,
+    restricted: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerView {
+    id: String,
+    name: String,
+    address: String,
+    restricted: bool,
+    access: bool,
+    has_password: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GameView {
+    path: Option<String>,
+    version: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppView {
+    settings: PublicSettings,
+    servers: Vec<ServerView>,
+    game: GameView,
+    running_server: Option<String>,
+}
+
+/// Пароли в интерфейс не отдаём, только признак, что он сохранён.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicSettings {
+    selected_server: String,
+    minimize_on_launch: bool,
+    launch_args: String,
+    embers: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsPatch {
+    minimize_on_launch: Option<bool>,
+    launch_args: Option<String>,
+    embers: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+struct AppError {
+    code: &'static str,
+    message: String,
+}
+
+impl AppError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self { code, message: message.into() }
+    }
+
+    fn io(error: std::io::Error) -> Self {
+        Self::new("io", error.to_string())
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GameExited {
+    server: String,
+    success: bool,
+    log_path: String,
+}
+
+struct AppState {
+    settings: Mutex<Settings>,
+    servers: Vec<ServerConfig>,
+    running: Mutex<Option<String>>,
+    /// Версию узнаём запуском игры, поэтому запоминаем её для текущей папки.
+    version: Mutex<Option<(String, Option<String>)>>,
+}
+
+impl AppState {
+    fn game_version(&self, path: &str) -> Option<String> {
+        let mut cache = self.version.lock().unwrap();
+        if let Some((cached, version)) = cache.as_ref() {
+            if cached == path {
+                return version.clone();
+            }
+        }
+        let version = game::read_version(Path::new(path));
+        *cache = Some((path.to_owned(), version.clone()));
+        version
+    }
+
+    fn store(&self, change: impl FnOnce(&mut Settings)) -> Result<(), AppError> {
+        let mut settings = self.settings.lock().unwrap();
+        change(&mut settings);
+        settings.save(&paths::settings_file()).map_err(AppError::io)
+    }
+
+    fn server_view(&self, server: &ServerConfig, settings: &Settings) -> ServerView {
+        ServerView {
+            id: server.id.clone(),
+            name: server.name.clone(),
+            address: resolved_address(server, settings),
+            restricted: server.restricted,
+            access: has_access(server, settings),
+            has_password: settings.server_passwords.contains_key(&server.id),
+        }
+    }
+
+    fn view(&self) -> AppView {
+        let settings = self.settings.lock().unwrap().clone();
+        let path = settings.game_path.clone();
+        AppView {
+            servers: self.servers.iter().map(|server| self.server_view(server, &settings)).collect(),
+            game: GameView {
+                version: path.as_deref().and_then(|dir| self.game_version(dir)),
+                path,
+            },
+            settings: PublicSettings {
+                selected_server: settings.selected_server,
+                minimize_on_launch: settings.minimize_on_launch,
+                launch_args: settings.launch_args,
+                embers: settings.embers,
+            },
+            running_server: self.running.lock().unwrap().clone(),
+        }
+    }
+}
+
+fn resolved_address(server: &ServerConfig, settings: &Settings) -> String {
+    settings.server_addresses.get(&server.id).cloned().unwrap_or_else(|| server.address.clone())
+}
+
+/// Пока нет входа через сайт, доступ задаётся локально. Реально пускает или нет только whitelist сервера.
+fn has_access(server: &ServerConfig, settings: &Settings) -> bool {
+    !server.restricted || settings.server_access.get(&server.id).copied().unwrap_or(true)
+}
+
+/// Сохранённый выбор может устареть: сервер убрали или доступ к нему закрыли.
+fn usable_server(servers: &[ServerConfig], settings: &Settings) -> String {
+    servers
+        .iter()
+        .find(|server| server.id == settings.selected_server && has_access(server, settings))
+        .or_else(|| servers.iter().find(|server| has_access(server, settings)))
+        .map_or_else(|| settings.selected_server.clone(), |server| server.id.clone())
+}
+
+fn profile_dirs(servers: &[ServerConfig]) -> Vec<PathBuf> {
+    servers.iter().map(|server| paths::profiles_dir().join(&server.id)).collect()
+}
+
+#[tauri::command]
+async fn get_state(state: State<'_, AppState>) -> Result<AppView, AppError> {
+    Ok(state.view())
+}
+
+#[tauri::command]
+async fn choose_game_folder(app: AppHandle, state: State<'_, AppState>) -> Result<AppView, AppError> {
+    let Some(folder) = app.dialog().file().set_title("Папка с Vintage Story").blocking_pick_folder() else {
+        return Ok(state.view());
+    };
+    let folder = folder.into_path().map_err(|error| AppError::new("io", error.to_string()))?;
+    if !game::is_game_dir(&folder) {
+        return Err(AppError::new(
+            "not_game_dir",
+            format!("В папке {} нет файлов Vintage Story", folder.display()),
+        ));
+    }
+    state.store(|settings| settings.game_path = Some(folder.to_string_lossy().into_owned()))?;
+    Ok(state.view())
+}
+
+#[tauri::command]
+async fn select_server(id: String, state: State<'_, AppState>) -> Result<AppView, AppError> {
+    let server = state
+        .servers
+        .iter()
+        .find(|server| server.id == id)
+        .ok_or_else(|| AppError::new("unknown_server", "Такого сервера нет"))?;
+    let allowed = has_access(server, &state.settings.lock().unwrap());
+    if !allowed {
+        return Err(AppError::new("no_access", "Нет доступа к этому серверу"));
+    }
+    state.store(|settings| settings.selected_server = id)?;
+    Ok(state.view())
+}
+
+#[tauri::command]
+async fn update_settings(patch: SettingsPatch, state: State<'_, AppState>) -> Result<AppView, AppError> {
+    state.store(|settings| {
+        if let Some(value) = patch.minimize_on_launch {
+            settings.minimize_on_launch = value;
+        }
+        if let Some(value) = patch.launch_args {
+            settings.launch_args = value;
+        }
+        if let Some(value) = patch.embers {
+            settings.embers = value;
+        }
+    })?;
+    Ok(state.view())
+}
+
+#[tauri::command]
+async fn set_server_password(id: String, password: String, state: State<'_, AppState>) -> Result<AppView, AppError> {
+    state.store(|settings| {
+        if password.is_empty() {
+            settings.server_passwords.remove(&id);
+        } else {
+            settings.server_passwords.insert(id, password);
+        }
+    })?;
+    Ok(state.view())
+}
+
+#[tauri::command]
+async fn launch(app: AppHandle, state: State<'_, AppState>) -> Result<AppView, AppError> {
+    let settings = state.settings.lock().unwrap().clone();
+    let server = state
+        .servers
+        .iter()
+        .find(|server| server.id == settings.selected_server)
+        .cloned()
+        .ok_or_else(|| AppError::new("unknown_server", "Сервер не выбран"))?;
+    if !has_access(&server, &settings) {
+        return Err(AppError::new("no_access", "Нет доступа к этому серверу"));
+    }
+    let address = resolved_address(&server, &settings);
+    if address.is_empty() {
+        return Err(AppError::new("no_address", "Адрес сервера пока не задан"));
+    }
+    let game_dir = settings
+        .game_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|dir| game::is_game_dir(dir))
+        .ok_or_else(|| AppError::new("no_game", "Укажите папку с игрой"))?;
+    if state.running.lock().unwrap().is_some() || game::is_running() {
+        return Err(AppError::new("game_running", "Игра уже открыта"));
+    }
+
+    let profile = paths::profiles_dir().join(&server.id);
+    let others: Vec<PathBuf> =
+        profile_dirs(&state.servers).into_iter().filter(|dir| *dir != profile).collect();
+    profile::prepare(&profile, paths::default_game_data_dir().as_deref(), &others).map_err(AppError::io)?;
+
+    let logs = profile.join("Logs");
+    fs::create_dir_all(&logs).map_err(AppError::io)?;
+    let output_path = logs.join("launcher-game-output.log");
+    let output = fs::File::create(&output_path).map_err(AppError::io)?;
+    let errors = output.try_clone().map_err(AppError::io)?;
+
+    let mut command = Command::new(game_dir.join(game::EXECUTABLE));
+    // Игра ищет относительный Mods в рабочей папке, как и в run.sh.
+    command
+        .current_dir(&game_dir)
+        .arg("--dataPath")
+        .arg(&profile)
+        .arg("--connect")
+        .arg(&address)
+        .stdin(Stdio::null())
+        .stdout(output)
+        .stderr(errors);
+    if let Some(password) = settings.server_passwords.get(&server.id) {
+        command.arg("--pw").arg(password);
+    }
+    command.args(settings.launch_args.split_whitespace());
+    let fonts = game_dir.join("fonts.conf");
+    if cfg!(target_os = "linux") && fonts.is_file() {
+        command.env("FONTCONFIG_FILE", fonts);
+    }
+
+    let mut child = command
+        .spawn()
+        .map_err(|error| AppError::new("spawn_failed", format!("Не удалось запустить игру: {error}")))?;
+    *state.running.lock().unwrap() = Some(server.id.clone());
+
+    let window = app.get_webview_window("main");
+    if settings.minimize_on_launch {
+        if let Some(window) = &window {
+            let _ = window.minimize();
+        }
+    }
+
+    let started = Instant::now();
+    let watcher = app.clone();
+    let main_log = logs.join("client-main.log");
+    thread::spawn(move || {
+        let success = child.wait().map(|status| status.success()).unwrap_or(false);
+        *watcher.state::<AppState>().running.lock().unwrap() = None;
+        if let Some(window) = &window {
+            let _ = window.unminimize();
+        }
+        let log = if started.elapsed().as_secs() < QUICK_EXIT_SECONDS { output_path } else { main_log };
+        let _ = watcher.emit(
+            "game-exited",
+            GameExited { server: server.id, success, log_path: log.to_string_lossy().into_owned() },
+        );
+    });
+
+    Ok(state.view())
+}
+
+fn main() {
+    desktop::register();
+    let servers: Vec<ServerConfig> = serde_json::from_str(SERVERS).expect("servers.json собран вместе с лаунчером");
+    let settings_path = paths::settings_file();
+    let mut settings = Settings::load(&settings_path);
+    settings.selected_server = usable_server(&servers, &settings);
+    let known = settings.game_path.as_deref().is_some_and(|dir| game::is_game_dir(Path::new(dir)));
+    if !known {
+        settings.game_path = game::find_installed().map(|dir| dir.to_string_lossy().into_owned());
+    }
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState { settings: Mutex::new(settings), servers, running: Mutex::new(None), version: Mutex::new(None) })
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            choose_game_folder,
+            select_server,
+            update_settings,
+            set_server_password,
+            launch
+        ])
+        .run(tauri::generate_context!())
+        .expect("не удалось запустить лаунчер");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn servers() -> Vec<ServerConfig> {
+        serde_json::from_str(SERVERS).unwrap()
+    }
+
+    #[test]
+    fn locked_selection_falls_back_to_open_server() {
+        let mut settings = Settings { selected_server: "test".into(), ..Settings::default() };
+        settings.server_access.insert("test".into(), false);
+        assert_eq!(usable_server(&servers(), &settings), "main");
+    }
+
+    #[test]
+    fn allowed_selection_is_kept() {
+        let settings = Settings { selected_server: "test".into(), ..Settings::default() };
+        assert_eq!(usable_server(&servers(), &settings), "test");
+    }
+
+    #[test]
+    fn unknown_selection_falls_back() {
+        let settings = Settings { selected_server: "removed".into(), ..Settings::default() };
+        assert_eq!(usable_server(&servers(), &settings), "main");
+    }
+}
