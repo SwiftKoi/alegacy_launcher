@@ -130,8 +130,8 @@ const fn section_name(kind: Kind) -> &'static str {
     }
 }
 
-fn read_settings(profile: &Path) -> Result<Value, String> {
-    let bytes = fs::read(profile.join("clientsettings.json")).map_err(|error| error.to_string())?;
+fn read_settings(profile: &Path, file: &str) -> Result<Value, String> {
+    let bytes = fs::read(profile.join(file)).map_err(|error| error.to_string())?;
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| "Файл настроек игры повреждён".to_string())?;
     if !value.is_object() {
         return Err("Файл настроек игры повреждён".into());
@@ -140,8 +140,8 @@ fn read_settings(profile: &Path) -> Result<Value, String> {
 }
 
 /// Значения только для известных настроек. Чего нет в файле, то показываем как значение игры по умолчанию.
-pub fn read_values(profile: &Path) -> Result<Map<String, Value>, String> {
-    let settings = read_settings(profile)?;
+pub fn read_values(profile: &Path, file: &str) -> Result<Map<String, Value>, String> {
+    let settings = read_settings(profile, file)?;
     let mut values = Map::new();
     for setting in CATALOG {
         let stored = &settings[section_name(setting.kind)][setting.key];
@@ -174,10 +174,10 @@ fn normalize(setting: &Setting, value: &Value) -> Result<Value, String> {
     }
 }
 
-pub fn set_value(profile: &Path, key: &str, value: &Value) -> Result<(), String> {
+pub fn set_value(profile: &Path, file: &str, key: &str, value: &Value) -> Result<(), String> {
     let setting = CATALOG.iter().find(|setting| setting.key == key).ok_or("Такой настройки нет")?;
     let value = normalize(setting, value)?;
-    let mut settings = read_settings(profile)?;
+    let mut settings = read_settings(profile, file)?;
     let section = settings
         .as_object_mut()
         .ok_or("Файл настроек игры повреждён")?
@@ -185,7 +185,7 @@ pub fn set_value(profile: &Path, key: &str, value: &Value) -> Result<(), String>
         .or_insert_with(|| json!({}));
     section.as_object_mut().ok_or("Файл настроек игры повреждён")?.insert(key.into(), value);
     let bytes = serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())?;
-    paths::write_private(&profile.join("clientsettings.json"), &bytes).map_err(|error| error.to_string())
+    paths::write_private(&profile.join(file), &bytes).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn login_data_never_reaches_the_form() {
         let dir = profile(json!({ "stringSettings": { "sessionkey": "secret" } }));
-        let values = read_values(dir.path()).unwrap();
+        let values = read_values(dir.path(), "clientsettings.json").unwrap();
         assert!(!values.contains_key("sessionkey"));
         assert!(!serde_json::to_string(&values).unwrap().contains("secret"));
         assert!(CATALOG.iter().all(|setting| !setting.key.to_lowercase().contains("session")));
@@ -211,7 +211,7 @@ mod tests {
     #[test]
     fn missing_values_use_game_defaults() {
         let dir = profile(json!({ "intSettings": { "viewDistance": 160 } }));
-        let values = read_values(dir.path()).unwrap();
+        let values = read_values(dir.path(), "clientsettings.json").unwrap();
         assert_eq!(values["viewDistance"], json!(160.0));
         assert_eq!(values["fieldOfView"], json!(70.0));
         assert_eq!(values["bloom"], json!(true));
@@ -224,7 +224,7 @@ mod tests {
             "intSettings": { "viewDistance": 160, "alegacyContraptionsVolume": 40 },
             "keyMapping": { "a": 1 }
         }));
-        set_value(dir.path(), "viewDistance", &json!(320)).unwrap();
+        set_value(dir.path(), "clientsettings.json", "viewDistance", &json!(320)).unwrap();
 
         let saved: Value = serde_json::from_slice(&fs::read(dir.path().join("clientsettings.json")).unwrap()).unwrap();
         assert_eq!(saved["intSettings"]["viewDistance"], json!(320));
@@ -236,9 +236,9 @@ mod tests {
     #[test]
     fn values_are_typed_and_clamped() {
         let dir = profile(json!({}));
-        set_value(dir.path(), "viewDistance", &json!(99999)).unwrap();
-        set_value(dir.path(), "guiScale", &json!(1.25)).unwrap();
-        set_value(dir.path(), "bloom", &json!(false)).unwrap();
+        set_value(dir.path(), "clientsettings.json", "viewDistance", &json!(99999)).unwrap();
+        set_value(dir.path(), "clientsettings.json", "guiScale", &json!(1.25)).unwrap();
+        set_value(dir.path(), "clientsettings.json", "bloom", &json!(false)).unwrap();
         let saved: Value = serde_json::from_slice(&fs::read(dir.path().join("clientsettings.json")).unwrap()).unwrap();
         assert_eq!(saved["intSettings"]["viewDistance"], json!(1536));
         assert_eq!(saved["floatSettings"]["guiScale"], json!(1.25));
@@ -248,10 +248,10 @@ mod tests {
     #[test]
     fn unknown_keys_and_bad_values_are_refused() {
         let dir = profile(json!({}));
-        assert!(set_value(dir.path(), "sessionkey", &json!("x")).is_err());
-        assert!(set_value(dir.path(), "bloom", &json!("yes")).is_err());
-        assert!(set_value(dir.path(), "vsyncMode", &json!(7)).is_err());
-        assert!(set_value(dir.path(), "viewDistance", &json!("far")).is_err());
+        assert!(set_value(dir.path(), "clientsettings.json", "sessionkey", &json!("x")).is_err());
+        assert!(set_value(dir.path(), "clientsettings.json", "bloom", &json!("yes")).is_err());
+        assert!(set_value(dir.path(), "clientsettings.json", "vsyncMode", &json!(7)).is_err());
+        assert!(set_value(dir.path(), "clientsettings.json", "viewDistance", &json!("far")).is_err());
     }
 
     #[test]
@@ -259,7 +259,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("clientsettings.json");
         fs::write(&path, b"{ broken").unwrap();
-        assert!(set_value(dir.path(), "bloom", &json!(true)).is_err());
+        assert!(set_value(dir.path(), "clientsettings.json", "bloom", &json!(true)).is_err());
         assert_eq!(fs::read(path).unwrap(), b"{ broken");
     }
 }

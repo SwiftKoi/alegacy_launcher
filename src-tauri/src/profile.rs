@@ -7,7 +7,8 @@ use std::{
 
 use crate::paths;
 
-const SETTINGS_FILE: &str = "clientsettings.json";
+pub const OFFICIAL_SETTINGS: &str = "clientsettings.json";
+const FPLAY_SETTINGS: &str = "fplayclientsettings.json";
 const AUTH_KEYS: [&str; 7] = [
     "sessionkey",
     "sessionsignature",
@@ -18,8 +19,17 @@ const AUTH_KEYS: [&str; 7] = [
     "entitlements",
 ];
 
-fn read_settings(dir: &Path) -> Option<Value> {
-    let value: Value = serde_json::from_slice(&fs::read(dir.join(SETTINGS_FILE)).ok()?).ok()?;
+/// Сборка с fplay.org хранит настройки в своём файле и входит через свой сервер. Имя файла зашито в её библиотеке.
+pub fn settings_file(game_dir: &Path) -> &'static str {
+    let needle: Vec<u8> = FPLAY_SETTINGS.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    match fs::read(game_dir.join("VintagestoryLib.dll")) {
+        Ok(library) if library.windows(needle.len()).any(|part| part == needle) => FPLAY_SETTINGS,
+        _ => OFFICIAL_SETTINGS,
+    }
+}
+
+fn read_settings(dir: &Path, file: &str) -> Option<Value> {
+    let value: Value = serde_json::from_slice(&fs::read(dir.join(file)).ok()?).ok()?;
     value.is_object().then_some(value)
 }
 
@@ -44,13 +54,13 @@ fn section<'a>(settings: &'a mut Value, name: &str) -> &'a mut Map<String, Value
 }
 
 /// Самый свежий вход среди обычной папки игры и профилей: выход в одном месте и новый вход в другом не ломают остальные.
-fn newest_login(dirs: &[PathBuf]) -> Option<(PathBuf, Value)> {
+fn newest_login(dirs: &[PathBuf], file: &str) -> Option<(PathBuf, Value)> {
     let mut best: Option<(SystemTime, PathBuf, Value)> = None;
     for dir in dirs {
-        let Some(settings) = read_settings(dir).filter(has_login) else {
+        let Some(settings) = read_settings(dir, file).filter(has_login) else {
             continue;
         };
-        let modified = fs::metadata(dir.join(SETTINGS_FILE))
+        let modified = fs::metadata(dir.join(file))
             .and_then(|meta| meta.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
         if best.as_ref().is_none_or(|(time, _, _)| modified > *time) {
@@ -74,13 +84,15 @@ fn copy_login(from: &Value, to: &mut Value) {
 ///
 /// `modPaths` заменяем всегда: в обычных настройках там абсолютный путь к старой папке модов,
 /// и профиль загрузил бы чужие моды. Относительный `Mods` игра ищет в своей папке, там только её ядро.
-pub fn prepare(profile: &Path, game_data: Option<&Path>, other_profiles: &[PathBuf], user_mods: &[PathBuf]) -> io::Result<()> {
+///
+/// Вход ищем только в файлах с тем же именем: ключ официальной версии нельзя отдавать сборке, которая проверяет его на чужом сервере.
+pub fn prepare(profile: &Path, file: &str, game_data: Option<&Path>, other_profiles: &[PathBuf], user_mods: &[PathBuf]) -> io::Result<()> {
     fs::create_dir_all(profile.join("Mods"))?;
 
-    let mut settings = match read_settings(profile) {
+    let mut settings = match read_settings(profile, file) {
         Some(existing) => existing,
         None => {
-            let mut seed = game_data.and_then(read_settings).unwrap_or_else(|| json!({}));
+            let mut seed = game_data.and_then(|dir| read_settings(dir, file)).unwrap_or_else(|| json!({}));
             section(&mut seed, "stringListSettings").insert("disabledMods".into(), json!([]));
             seed
         }
@@ -96,14 +108,14 @@ pub fn prepare(profile: &Path, game_data: Option<&Path>, other_profiles: &[PathB
     let mut sources: Vec<PathBuf> = game_data.map(Path::to_path_buf).into_iter().collect();
     sources.extend(other_profiles.iter().cloned());
     sources.push(profile.to_path_buf());
-    if let Some((source, login)) = newest_login(&sources) {
+    if let Some((source, login)) = newest_login(&sources, file) {
         if source != profile {
             copy_login(&login, &mut settings);
         }
     }
 
     let bytes = serde_json::to_vec_pretty(&settings).map_err(io::Error::other)?;
-    paths::write_private(&profile.join(SETTINGS_FILE), &bytes)
+    paths::write_private(&profile.join(file), &bytes)
 }
 
 fn dir_size(dir: &Path) -> u64 {
@@ -169,11 +181,11 @@ mod tests {
 
     fn write(dir: &Path, value: Value) {
         fs::create_dir_all(dir).unwrap();
-        fs::write(dir.join(SETTINGS_FILE), serde_json::to_vec(&value).unwrap()).unwrap();
+        fs::write(dir.join(OFFICIAL_SETTINGS), serde_json::to_vec(&value).unwrap()).unwrap();
     }
 
     fn touch(dir: &Path, seconds: u64) {
-        let file = fs::File::options().write(true).open(dir.join(SETTINGS_FILE)).unwrap();
+        let file = fs::File::options().write(true).open(dir.join(OFFICIAL_SETTINGS)).unwrap();
         file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
     }
 
@@ -199,9 +211,9 @@ mod tests {
         let profile = root.path().join("test");
         write(&game, logged_in("key"));
 
-        prepare(&profile, Some(&game), &[], &[]).unwrap();
+        prepare(&profile, OFFICIAL_SETTINGS, Some(&game), &[], &[]).unwrap();
 
-        let result = read_settings(&profile).unwrap();
+        let result = read_settings(&profile, OFFICIAL_SETTINGS).unwrap();
         assert_eq!(result["keyMapping"]["walk"], 1);
         assert_eq!(result["stringSettings"]["language"], "ru");
         assert_eq!(result["stringSettings"]["sessionkey"], "key");
@@ -218,11 +230,11 @@ mod tests {
         let root = tempdir().unwrap();
         let game = root.path().join("game");
         write(&game, logged_in("key"));
-        let before = fs::read(game.join(SETTINGS_FILE)).unwrap();
+        let before = fs::read(game.join(OFFICIAL_SETTINGS)).unwrap();
 
-        prepare(&root.path().join("test"), Some(&game), &[], &[]).unwrap();
+        prepare(&root.path().join("test"), OFFICIAL_SETTINGS, Some(&game), &[], &[]).unwrap();
 
-        assert_eq!(fs::read(game.join(SETTINGS_FILE)).unwrap(), before);
+        assert_eq!(fs::read(game.join(OFFICIAL_SETTINGS)).unwrap(), before);
     }
 
     #[test]
@@ -230,9 +242,9 @@ mod tests {
         let root = tempdir().unwrap();
         let profile = root.path().join("test");
 
-        prepare(&profile, None, &[], &[]).unwrap();
+        prepare(&profile, OFFICIAL_SETTINGS, None, &[], &[]).unwrap();
 
-        assert!(!has_login(&read_settings(&profile).unwrap()));
+        assert!(!has_login(&read_settings(&profile, OFFICIAL_SETTINGS).unwrap()));
     }
 
     #[test]
@@ -247,9 +259,9 @@ mod tests {
         touch(&profile, 100);
         touch(&game, 200);
 
-        prepare(&profile, Some(&game), &[], &[]).unwrap();
+        prepare(&profile, OFFICIAL_SETTINGS, Some(&game), &[], &[]).unwrap();
 
-        let result = read_settings(&profile).unwrap();
+        let result = read_settings(&profile, OFFICIAL_SETTINGS).unwrap();
         assert_eq!(result["stringSettings"]["sessionkey"], "new");
         assert_eq!(result["stringSettings"]["language"], "en");
     }
@@ -264,9 +276,9 @@ mod tests {
         touch(&game, 100);
         touch(&profile, 200);
 
-        prepare(&profile, Some(&game), &[], &[]).unwrap();
+        prepare(&profile, OFFICIAL_SETTINGS, Some(&game), &[], &[]).unwrap();
 
-        assert_eq!(read_settings(&profile).unwrap()["stringSettings"]["sessionkey"], "fresh");
+        assert_eq!(read_settings(&profile, OFFICIAL_SETTINGS).unwrap()["stringSettings"]["sessionkey"], "fresh");
     }
 
     #[test]
@@ -276,9 +288,9 @@ mod tests {
         let test = root.path().join("test");
         write(&main, logged_in("from-main"));
 
-        prepare(&test, None, std::slice::from_ref(&main), &[]).unwrap();
+        prepare(&test, OFFICIAL_SETTINGS, None, std::slice::from_ref(&main), &[]).unwrap();
 
-        assert_eq!(read_settings(&test).unwrap()["stringSettings"]["sessionkey"], "from-main");
+        assert_eq!(read_settings(&test, OFFICIAL_SETTINGS).unwrap()["stringSettings"]["sessionkey"], "from-main");
     }
 
     #[test]
@@ -291,9 +303,9 @@ mod tests {
         touch(&profile, 100);
         touch(&game, 200);
 
-        prepare(&profile, Some(&game), &[], &[]).unwrap();
+        prepare(&profile, OFFICIAL_SETTINGS, Some(&game), &[], &[]).unwrap();
 
-        assert_eq!(read_settings(&profile).unwrap()["stringSettings"]["sessionkey"], "kept");
+        assert_eq!(read_settings(&profile, OFFICIAL_SETTINGS).unwrap()["stringSettings"]["sessionkey"], "kept");
     }
 
     #[test]
@@ -301,9 +313,9 @@ mod tests {
         let root = tempdir().unwrap();
         let game = root.path().join("game");
         fs::create_dir_all(&game).unwrap();
-        fs::write(game.join(SETTINGS_FILE), b"{ broken").unwrap();
+        fs::write(game.join(OFFICIAL_SETTINGS), b"{ broken").unwrap();
 
-        prepare(&root.path().join("test"), Some(&game), &[], &[]).unwrap();
+        prepare(&root.path().join("test"), OFFICIAL_SETTINGS, Some(&game), &[], &[]).unwrap();
     }
 
     #[cfg(unix)]
@@ -313,9 +325,9 @@ mod tests {
         let root = tempdir().unwrap();
         let profile = root.path().join("test");
 
-        prepare(&profile, None, &[], &[]).unwrap();
+        prepare(&profile, OFFICIAL_SETTINGS, None, &[], &[]).unwrap();
 
-        let mode = fs::metadata(profile.join(SETTINGS_FILE)).unwrap().permissions().mode();
+        let mode = fs::metadata(profile.join(OFFICIAL_SETTINGS)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
 
@@ -325,12 +337,54 @@ mod tests {
         let profile = root.path().join("test");
         let extra = [root.path().join("user/all"), root.path().join("user/test")];
 
-        prepare(&profile, None, &[], &extra).unwrap();
+        prepare(&profile, OFFICIAL_SETTINGS, None, &[], &extra).unwrap();
 
         let saved: Value = serde_json::from_slice(&fs::read(profile.join("clientsettings.json")).unwrap()).unwrap();
         let paths = saved["stringListSettings"]["modPaths"].as_array().unwrap();
         assert_eq!(paths.len(), 4);
         assert_eq!(paths[3], json!(extra[1].to_string_lossy()));
         assert!(extra[0].is_dir());
+    }
+
+    #[test]
+    fn trial_build_is_told_apart_by_its_library() {
+        let root = tempdir().unwrap();
+        assert_eq!(settings_file(root.path()), OFFICIAL_SETTINGS);
+        let text = |value: &str| -> Vec<u8> { value.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        fs::write(root.path().join("VintagestoryLib.dll"), text("clientsettings.json")).unwrap();
+        assert_eq!(settings_file(root.path()), OFFICIAL_SETTINGS);
+        fs::write(root.path().join("VintagestoryLib.dll"), [b"x".to_vec(), text(FPLAY_SETTINGS)].concat()).unwrap();
+        assert_eq!(settings_file(root.path()), FPLAY_SETTINGS);
+    }
+
+    #[test]
+    fn trial_login_comes_from_its_own_file_and_reaches_other_profiles() {
+        let root = tempdir().unwrap();
+        let game = root.path().join("game");
+        let (main, test) = (root.path().join("main"), root.path().join("test"));
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(FPLAY_SETTINGS), logged_in("trial").to_string()).unwrap();
+
+        prepare(&main, FPLAY_SETTINGS, Some(&game), &[], &[]).unwrap();
+        assert_eq!(read_settings(&main, FPLAY_SETTINGS).unwrap()["stringSettings"]["sessionkey"], "trial");
+        assert!(!main.join(OFFICIAL_SETTINGS).exists());
+
+        prepare(&test, FPLAY_SETTINGS, None, std::slice::from_ref(&main), &[]).unwrap();
+        assert_eq!(read_settings(&test, FPLAY_SETTINGS).unwrap()["stringSettings"]["sessionkey"], "trial");
+    }
+
+    #[test]
+    fn official_login_never_reaches_the_trial_file() {
+        let root = tempdir().unwrap();
+        let game = root.path().join("game");
+        let profile = root.path().join("main");
+        write(&game, logged_in("official"));
+        write(&profile, logged_in("official"));
+
+        prepare(&profile, FPLAY_SETTINGS, Some(&game), &[], &[]).unwrap();
+
+        let saved = fs::read_to_string(profile.join(FPLAY_SETTINGS)).unwrap();
+        assert!(!saved.contains("official"));
+        assert!(saved.contains("Mods"));
     }
 }

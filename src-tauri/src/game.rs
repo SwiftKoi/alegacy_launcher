@@ -18,6 +18,9 @@ fn candidates() -> Vec<PathBuf> {
         if let Some(dir) = dirs::config_dir() {
             list.push(dir.join("Vintagestory"));
         }
+        if let Some(dir) = dirs::data_local_dir() {
+            list.push(dir.join("Programs").join("Vintage Story"));
+        }
         for var in ["ProgramFiles", "ProgramFiles(x86)"] {
             if let Some(dir) = std::env::var_os(var) {
                 list.push(PathBuf::from(dir).join("Vintagestory"));

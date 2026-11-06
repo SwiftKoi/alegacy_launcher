@@ -241,11 +241,16 @@ fn profile_dirs(servers: &[ServerConfig]) -> Vec<PathBuf> {
     servers.iter().map(|server| paths::profiles_dir().join(&server.id)).collect()
 }
 
-fn prepare_profile(servers: &[ServerConfig], id: &str) -> std::io::Result<PathBuf> {
+fn settings_file(state: &AppState) -> &'static str {
+    let game_path = state.settings.lock().unwrap().game_path.clone();
+    game_path.map_or(profile::OFFICIAL_SETTINGS, |dir| profile::settings_file(Path::new(&dir)))
+}
+
+fn prepare_profile(servers: &[ServerConfig], id: &str, file: &str) -> std::io::Result<PathBuf> {
     let profile = paths::profiles_dir().join(id);
     let others: Vec<PathBuf> = profile_dirs(servers).into_iter().filter(|dir| *dir != profile).collect();
     let user_mods = usermods::paths_for(&paths::user_mods_dir(), id);
-    profile::prepare(&profile, paths::default_game_data_dir().as_deref(), &others, &user_mods)?;
+    profile::prepare(&profile, file, paths::default_game_data_dir().as_deref(), &others, &user_mods)?;
     Ok(profile)
 }
 
@@ -366,10 +371,11 @@ fn open_screenshots_folder(app: AppHandle) -> Result<(), AppError> {
 #[tauri::command]
 async fn get_client_settings(state: State<'_, AppState>) -> Result<ClientSettingsView, AppError> {
     let selected = state.settings.lock().unwrap().selected_server.clone();
-    let profile = prepare_profile(&state.servers, &selected).map_err(AppError::io)?;
+    let file = settings_file(&state);
+    let profile = prepare_profile(&state.servers, &selected, file).map_err(AppError::io)?;
     Ok(ClientSettingsView {
         catalog: client_settings::CATALOG,
-        values: client_settings::read_values(&profile).map_err(message_error("client_settings"))?,
+        values: client_settings::read_values(&profile, file).map_err(message_error("client_settings"))?,
         locked: state.running.lock().unwrap().is_some() || game::is_running(),
     })
 }
@@ -379,9 +385,10 @@ async fn set_client_setting(key: String, value: serde_json::Value, both: bool, s
     require_game_closed(&state)?;
     let selected = state.settings.lock().unwrap().selected_server.clone();
     let targets: Vec<String> = if both { state.servers.iter().map(|server| server.id.clone()).collect() } else { vec![selected] };
+    let file = settings_file(&state);
     for id in targets {
-        let profile = prepare_profile(&state.servers, &id).map_err(AppError::io)?;
-        client_settings::set_value(&profile, &key, &value).map_err(message_error("client_settings"))?;
+        let profile = prepare_profile(&state.servers, &id, file).map_err(AppError::io)?;
+        client_settings::set_value(&profile, file, &key, &value).map_err(message_error("client_settings"))?;
     }
     Ok(())
 }
@@ -737,7 +744,7 @@ async fn launch(app: AppHandle, state: State<'_, AppState>) -> Result<AppView, A
     }
 
     let profile = paths::profiles_dir().join(&server.id);
-    prepare_profile(&state.servers, &server.id).map_err(AppError::io)?;
+    prepare_profile(&state.servers, &server.id, profile::settings_file(&game_dir)).map_err(AppError::io)?;
 
     let logs = profile.join("Logs");
     fs::create_dir_all(&logs).map_err(AppError::io)?;
