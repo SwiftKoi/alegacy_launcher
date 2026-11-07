@@ -124,10 +124,11 @@
 
 ### Сборка для игроков
 
-- [ ] Установщики в CI для Windows и Linux: `.github/workflows/release.yml` написан, ни разу не запускался.
+- [x] Установщики в CI для Windows и Linux: `.github/workflows/release.yml`.
 - [x] Автообновление лаунчера: обновление с 0.1.0 на 0.1.1 проверено на Linux, с локального адреса.
-- [ ] Папка `alegacy.online/launcher/` на сайте и способ выкладывать туда файлы из CI.
-- [ ] Секрет `TAURI_SIGNING_PRIVATE_KEY` в репозитории, резервная копия ключа у владельца.
+- [x] Папка `alegacy.online/launcher/` на сайте (`/srv/sites/alegacy.online/launcher`).
+- [ ] Выкладка из CI: `tools/publish.py` по метке `vX.Y.Z`, ключ ограничен этой папкой. Написано, на настоящем сервере не запускалось.
+- [ ] Секреты `TAURI_SIGNING_PRIVATE_KEY` и `LAUNCHER_DEPLOY_KEY` в репозитории, резервная копия ключей у владельца.
 - [ ] Проверить обновление на Windows.
 - [ ] Подпись под Windows — вопрос ниже.
 

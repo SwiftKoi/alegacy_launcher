@@ -83,8 +83,25 @@ jobs:
           version=$(python3 -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
           python3 tools/make_latest.py files "$version" https://alegacy.online/launcher
 
-      # На сайт эти файлы выкладываются вручную, пока не решено, как CI получит к нему доступ.
       - uses: actions/upload-artifact@v4
         with:
           name: release-files
           path: files
+
+      # Метка vX.Y.Z сразу предлагает обновление всем игрокам. Метки vX.Y.Z-rc1 только собирают.
+      - name: Выкладка на сайт
+        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+        env:
+          DEPLOY_KEY: ${{ secrets.LAUNCHER_DEPLOY_KEY }}
+          RSYNC_RSH: ssh -i ~/.ssh/launcher_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes
+        run: |
+          version=$(python3 -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Метка $GITHUB_REF_NAME не совпадает с версией $version"
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/launcher_deploy
+          chmod 600 ~/.ssh/launcher_deploy
+          echo "5.252.100.210 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPwNY6trhnN8pm3iRuD9LA4NVTGGR+uegOJYYzTMTHag" >> ~/.ssh/known_hosts
+          python3 tools/publish.py files dreadmob@5.252.100.210:./
