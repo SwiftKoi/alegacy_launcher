@@ -803,6 +803,18 @@ async fn launch(app: AppHandle, state: State<'_, AppState>) -> Result<AppView, A
     Ok(state.view())
 }
 
+#[tauri::command]
+async fn force_close_game() -> Result<(), AppError> {
+    let closed = tauri::async_runtime::spawn_blocking(game::force_close)
+        .await
+        .map_err(|error| AppError::new("force_close", error.to_string()))?;
+    if closed {
+        Ok(())
+    } else {
+        Err(AppError::new("force_close", "Не удалось закрыть игру. Закройте её через диспетчер задач"))
+    }
+}
+
 fn main() {
     desktop::register();
     let servers: Vec<ServerConfig> = serde_json::from_str(SERVERS).expect("servers.json собран вместе с лаунчером");
@@ -840,6 +852,7 @@ fn main() {
             install_optional_mod,
             open_logs_folder,
             clear_cache,
+            force_close_game,
             add_user_mod,
             move_user_mod,
             remove_user_mod,

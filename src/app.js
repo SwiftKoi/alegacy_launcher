@@ -96,19 +96,25 @@ function toast(text) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
 }
 
-function confirmAction({ title, text, ok, cancel = true }) {
+function askAction({ title, text, ok, cancel = true, extra = '' }) {
   const dlg = $('#confirm-modal');
   $('#confirm-title').textContent = title;
   $('#confirm-text').textContent = text;
   $('#confirm-ok').textContent = ok;
+  $('#confirm-ok').className = extra ? 'btn btn-ghost' : 'btn btn-primary';
   $('#confirm-cancel').hidden = !cancel;
   $('#confirm-cancel').textContent = cancel === true ? 'Отмена' : cancel;
+  dlg.classList.toggle('modal-wide', Boolean(extra));
+  $('#confirm-extra').hidden = !extra;
+  $('#confirm-extra').textContent = extra;
   dlg.returnValue = '';
   dlg.showModal();
   return new Promise((resolve) => {
-    dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok'), { once: true });
+    dlg.addEventListener('close', () => resolve(dlg.returnValue), { once: true });
   });
 }
+
+const confirmAction = async (options) => (await askAction(options)) === 'ok';
 
 /* ---------- Новости ---------- */
 
@@ -585,12 +591,21 @@ async function launchGame() {
       toast(error.message || String(error));
       return;
     }
-    const retry = await confirmAction({
+    const answer = await askAction({
       title: 'Игра уже открыта',
-      text: 'Закройте Vintage Story и попробуйте снова. Иначе подключение уйдёт в открытую игру, с её модами и настройками.',
+      text: 'Закройте Vintage Story и попробуйте снова. Иначе подключение уйдёт в открытую игру, с её модами и настройками. Если закрыть игру принудительно, несохранённое в ней пропадёт.',
       ok: 'Попробовать снова',
+      extra: 'Закрыть принудительно',
     });
-    if (retry) launchGame();
+    if (answer === 'extra') {
+      try {
+        await invoke('force_close_game');
+      } catch (closeError) {
+        toast(closeError.message || String(closeError));
+        return;
+      }
+    }
+    if (answer === 'extra' || answer === 'ok') launchGame();
   }
 }
 

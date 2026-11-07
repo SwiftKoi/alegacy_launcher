@@ -4,7 +4,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
+use sysinfo::{Process, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, RefreshKind, System};
 
 pub const EXECUTABLE: &str = if cfg!(windows) { "Vintagestory.exe" } else { "Vintagestory" };
 
@@ -78,10 +78,42 @@ pub fn is_running() -> bool {
     is_running_named(EXECUTABLE)
 }
 
-fn is_running_named(name: &str) -> bool {
+/// Закрывает игру, которую лаунчер не запускал. Несохранённое в ней пропадёт, поэтому только по кнопке игрока.
+/// `false`, если игра осталась открытой: например, запущена от имени администратора.
+pub fn force_close() -> bool {
+    force_close_named(EXECUTABLE)
+}
+
+fn snapshot() -> System {
     let mut system = System::new_with_specifics(RefreshKind::nothing());
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-    system.processes().iter().any(|(pid, process)| process.name() == name && is_alive(pid.as_u32()))
+    system
+}
+
+fn live_processes<'a>(system: &'a System, name: &'a str) -> impl Iterator<Item = &'a Process> {
+    system
+        .processes()
+        .iter()
+        .filter(move |(pid, process)| process.name() == name && process.status() != ProcessStatus::Zombie && is_alive(pid.as_u32()))
+        .map(|(_, process)| process)
+}
+
+fn is_running_named(name: &str) -> bool {
+    live_processes(&snapshot(), name).next().is_some()
+}
+
+fn force_close_named(name: &str) -> bool {
+    for process in live_processes(&snapshot(), name) {
+        process.kill();
+    }
+    let started = Instant::now();
+    while is_running_named(name) {
+        if started.elapsed() > Duration::from_secs(5) {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    true
 }
 
 /// В Windows завершившийся процесс остаётся в списке, пока кто-то держит его дескриптор: оверлей, Discord,
@@ -149,10 +181,33 @@ mod tests {
         drop(child);
     }
 
-    #[cfg(windows)]
     #[test]
-    fn live_process_counts_as_running() {
-        let current = std::env::current_exe().unwrap();
-        assert!(is_running_named(current.file_name().unwrap().to_str().unwrap()));
+    #[ignore = "запускается из force_close_stops_a_running_game"]
+    fn probe_keeps_running() {
+        thread::sleep(Duration::from_secs(60));
+    }
+
+    #[test]
+    fn force_close_stops_a_running_game() {
+        let dir = tempdir().unwrap();
+        let name = format!("alegacy-probe{}", std::env::consts::EXE_SUFFIX);
+        let probe = dir.path().join(&name);
+        fs::copy(std::env::current_exe().unwrap(), &probe).unwrap();
+
+        let mut child = Command::new(&probe)
+            .args(["--ignored", "--exact", "game::tests::probe_keeps_running"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        while !is_running_named(&name) {
+            assert!(started.elapsed() < Duration::from_secs(10), "проба не запустилась");
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        assert!(force_close_named(&name));
+        assert!(!child.wait().unwrap().success());
+        assert!(force_close_named(&name));
     }
 }
