@@ -75,9 +75,46 @@ pub fn read_version(dir: &Path) -> Option<String> {
 /// Пока клиент открыт, `--connect` уходит в него через именованный канал, новый не стартует,
 /// и игрок попал бы на сервер с чужим профилем и модами.
 pub fn is_running() -> bool {
+    is_running_named(EXECUTABLE)
+}
+
+fn is_running_named(name: &str) -> bool {
     let mut system = System::new_with_specifics(RefreshKind::nothing());
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-    system.processes().values().any(|process| process.name() == EXECUTABLE)
+    system.processes().iter().any(|(pid, process)| process.name() == name && is_alive(pid.as_u32()))
+}
+
+/// В Windows завершившийся процесс остаётся в списке, пока кто-то держит его дескриптор: оверлей, Discord,
+/// драйвер видеокарты. В диспетчере задач его нет, а игру такой «призрак» не даёт запустить.
+/// Если открыть процесс не вышло, считаем его живым: `--connect` в настоящую игру хуже лишнего вопроса.
+#[cfg(windows)]
+fn is_alive(pid: u32) -> bool {
+    use std::ffi::c_void;
+
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const WAIT_OBJECT_0: u32 = 0;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    unsafe {
+        let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return true;
+        }
+        let exited = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+        CloseHandle(handle);
+        !exited
+    }
+}
+
+#[cfg(not(windows))]
+fn is_alive(_pid: u32) -> bool {
+    true
 }
 
 #[cfg(test)]
@@ -94,5 +131,28 @@ mod tests {
         assert!(!is_game_dir(dir.path()));
         fs::write(dir.path().join("VintagestoryAPI.dll"), b"").unwrap();
         assert!(is_game_dir(dir.path()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exited_process_with_open_handle_does_not_count_as_running() {
+        let dir = tempdir().unwrap();
+        let name = "alegacy-exited-probe.exe";
+        let probe = dir.path().join(name);
+        fs::copy(std::env::current_exe().unwrap(), &probe).unwrap();
+
+        // Child держит дескриптор и после wait, как оверлей или Discord.
+        let mut child = std::process::Command::new(&probe).arg("--list").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        child.wait().unwrap();
+
+        assert!(!is_running_named(name));
+        drop(child);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn live_process_counts_as_running() {
+        let current = std::env::current_exe().unwrap();
+        assert!(is_running_named(current.file_name().unwrap().to_str().unwrap()));
     }
 }
