@@ -131,8 +131,9 @@ const fn section_name(kind: Kind) -> &'static str {
 }
 
 fn read_settings(profile: &Path, file: &str) -> Result<Value, String> {
-    let bytes = fs::read(profile.join(file)).map_err(|error| error.to_string())?;
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| "Файл настроек игры повреждён".to_string())?;
+    let raw = fs::read(profile.join(file)).map_err(|error| error.to_string())?;
+    let bytes = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&raw);
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| "Файл настроек игры повреждён".to_string())?;
     if !value.is_object() {
         return Err("Файл настроек игры повреждён".into());
     }

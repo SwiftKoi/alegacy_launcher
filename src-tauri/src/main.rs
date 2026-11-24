@@ -372,11 +372,16 @@ fn open_screenshots_folder(app: AppHandle) -> Result<(), AppError> {
 async fn get_client_settings(state: State<'_, AppState>) -> Result<ClientSettingsView, AppError> {
     let selected = state.settings.lock().unwrap().selected_server.clone();
     let file = settings_file(&state);
-    let profile = prepare_profile(&state.servers, &selected, file).map_err(AppError::io)?;
+    let locked = state.running.lock().unwrap().is_some() || game::is_running();
+    let profile = if locked {
+        paths::profiles_dir().join(&selected)
+    } else {
+        prepare_profile(&state.servers, &selected, file).map_err(AppError::io)?
+    };
     Ok(ClientSettingsView {
         catalog: client_settings::CATALOG,
         values: client_settings::read_values(&profile, file).map_err(message_error("client_settings"))?,
-        locked: state.running.lock().unwrap().is_some() || game::is_running(),
+        locked,
     })
 }
 

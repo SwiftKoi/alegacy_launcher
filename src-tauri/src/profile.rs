@@ -29,7 +29,9 @@ pub fn settings_file(game_dir: &Path) -> &'static str {
 }
 
 fn read_settings(dir: &Path, file: &str) -> Option<Value> {
-    let value: Value = serde_json::from_slice(&fs::read(dir.join(file)).ok()?).ok()?;
+    let raw = fs::read(dir.join(file)).ok()?;
+    let bytes = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&raw);
+    let value: Value = serde_json::from_slice(bytes).ok()?;
     value.is_object().then_some(value)
 }
 
@@ -80,6 +82,94 @@ fn copy_login(from: &Value, to: &mut Value) {
     }
 }
 
+fn is_dir_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) || fs::read_link(path).is_ok()
+}
+
+#[cfg(unix)]
+fn link_dir(link: &Path, target: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(windows)]
+fn link_dir(link: &Path, target: &Path) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let status = Command::new("cmd")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other("mklink /J failed"))
+    }
+}
+
+/// Переносит файлы карт из `from` в `to`: недостающие копирует, а если файл в `from` больше,
+/// сохраняет старый рядом с суффиксом `.bak` и заменяет.
+fn merge_maps_into(from: &Path, to: &Path) -> io::Result<()> {
+    let Ok(entries) = fs::read_dir(from) else { return Ok(()) };
+    for entry in entries.flatten() {
+        let src = entry.path();
+        if !src.is_file() {
+            continue;
+        }
+        let dst = to.join(entry.file_name());
+        if !dst.exists() {
+            fs::copy(&src, &dst)?;
+        } else {
+            let src_len = fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
+            let dst_len = fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
+            if src_len > dst_len {
+                let backup = dst.with_file_name(format!("{}.bak", entry.file_name().to_string_lossy()));
+                if !backup.exists() {
+                    let _ = fs::copy(&dst, &backup);
+                }
+                fs::copy(&src, &dst)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Делает папку `Maps` общей с обычной папкой игры (`VintagestoryData/Maps`): каждый мир хранится в своём
+/// `<savegameId>.db`, поэтому серверы не мешают друг другу, а открытая карта сохраняется и при запуске напрямую.
+fn share_maps(profile: &Path, game_data: &Path) -> io::Result<()> {
+    let target = game_data.join("Maps");
+    let link = profile.join("Maps");
+    fs::create_dir_all(&target)?;
+
+    if is_dir_link(&link) {
+        return Ok(());
+    }
+
+    if link.exists() {
+        merge_maps_into(&link, &target)?;
+        let staging = profile.join("Maps.migrating");
+        if staging.exists() {
+            let _ = fs::remove_dir_all(&staging);
+        }
+        fs::rename(&link, &staging)?;
+        if link_dir(&link, &target).is_ok() {
+            let _ = fs::remove_dir_all(&staging);
+        } else {
+            let _ = fs::rename(&staging, &link);
+        }
+    } else if link_dir(&link, &target).is_err() {
+        fs::create_dir_all(&link)?;
+        merge_maps_into(&target, &link)?;
+    }
+    Ok(())
+}
+
 /// Готовит папку данных сервера. Настройки копируются один раз при создании, вход обновляется при каждом запуске.
 ///
 /// `modPaths` заменяем всегда: в обычных настройках там абсолютный путь к старой папке модов,
@@ -89,13 +179,19 @@ fn copy_login(from: &Value, to: &mut Value) {
 pub fn prepare(profile: &Path, file: &str, game_data: Option<&Path>, other_profiles: &[PathBuf], user_mods: &[PathBuf]) -> io::Result<()> {
     fs::create_dir_all(profile.join("Mods"))?;
 
-    let mut settings = match read_settings(profile, file) {
-        Some(existing) => existing,
-        None => {
-            let mut seed = game_data.and_then(|dir| read_settings(dir, file)).unwrap_or_else(|| json!({}));
-            section(&mut seed, "stringListSettings").insert("disabledMods".into(), json!([]));
-            seed
-        }
+    if let Some(dir) = game_data {
+        let _ = share_maps(profile, dir);
+    }
+
+    let settings_path = profile.join(file);
+    let mut settings = if settings_path.exists() {
+        read_settings(profile, file).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("Файл настроек {file} повреждён или недоступен"))
+        })?
+    } else {
+        let mut seed = game_data.and_then(|dir| read_settings(dir, file)).unwrap_or_else(|| json!({}));
+        section(&mut seed, "stringListSettings").insert("disabledMods".into(), json!([]));
+        seed
     };
     let mods = profile.join("Mods").to_string_lossy().into_owned();
     let mut mod_paths = vec!["Mods".to_string(), mods];
@@ -386,5 +482,69 @@ mod tests {
         let saved = fs::read_to_string(profile.join(FPLAY_SETTINGS)).unwrap();
         assert!(!saved.contains("official"));
         assert!(saved.contains("Mods"));
+    }
+
+    #[test]
+    fn broken_profile_settings_are_not_overwritten() {
+        let root = tempdir().unwrap();
+        let game = root.path().join("game");
+        let profile = root.path().join("main");
+        write(&game, logged_in("key"));
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(profile.join(OFFICIAL_SETTINGS), b"{ broken").unwrap();
+
+        assert!(prepare(&profile, OFFICIAL_SETTINGS, Some(&game), &[], &[]).is_err());
+        assert_eq!(fs::read(profile.join(OFFICIAL_SETTINGS)).unwrap(), b"{ broken");
+    }
+
+    #[test]
+    fn bom_in_settings_is_accepted() {
+        let root = tempdir().unwrap();
+        let profile = root.path().join("main");
+        fs::create_dir_all(&profile).unwrap();
+        let mut bytes = b"\xEF\xBB\xBF".to_vec();
+        bytes.extend_from_slice(&serde_json::to_vec(&logged_in("bom-key")).unwrap());
+        fs::write(profile.join(OFFICIAL_SETTINGS), bytes).unwrap();
+
+        prepare(&profile, OFFICIAL_SETTINGS, None, &[], &[]).unwrap();
+        assert_eq!(read_settings(&profile, OFFICIAL_SETTINGS).unwrap()["stringSettings"]["sessionkey"], "bom-key");
+    }
+
+    #[test]
+    fn new_profile_shares_maps_with_game_data() {
+        let root = tempdir().unwrap();
+        let game = root.path().join("game");
+        let profile = root.path().join("main");
+        fs::create_dir_all(game.join("Maps")).unwrap();
+        fs::write(game.join("Maps/world.db"), b"explored-data").unwrap();
+
+        prepare(&profile, OFFICIAL_SETTINGS, Some(&game), &[], &[]).unwrap();
+
+        assert!(is_dir_link(&profile.join("Maps")));
+        assert_eq!(fs::read(profile.join("Maps/world.db")).unwrap(), b"explored-data");
+        // Запись через профиль попадает в общую папку Maps.
+        fs::write(profile.join("Maps/new.db"), b"from-launcher").unwrap();
+        assert_eq!(fs::read(game.join("Maps/new.db")).unwrap(), b"from-launcher");
+    }
+
+    #[test]
+    fn existing_profile_maps_are_merged_and_linked() {
+        let root = tempdir().unwrap();
+        let game = root.path().join("game");
+        let profile = root.path().join("main");
+        fs::create_dir_all(game.join("Maps")).unwrap();
+        fs::create_dir_all(profile.join("Maps")).unwrap();
+        fs::write(game.join("Maps/shared.db"), b"small").unwrap();
+        fs::write(game.join("Maps/vanilla.db"), b"vanilla-only").unwrap();
+        fs::write(profile.join("Maps/shared.db"), b"much-larger-launcher-map").unwrap();
+        fs::write(profile.join("Maps/launcher.db"), b"launcher-only").unwrap();
+
+        prepare(&profile, OFFICIAL_SETTINGS, Some(&game), &[], &[]).unwrap();
+
+        assert!(is_dir_link(&profile.join("Maps")));
+        assert_eq!(fs::read(game.join("Maps/shared.db")).unwrap(), b"much-larger-launcher-map");
+        assert_eq!(fs::read(game.join("Maps/shared.db.bak")).unwrap(), b"small");
+        assert_eq!(fs::read(game.join("Maps/vanilla.db")).unwrap(), b"vanilla-only");
+        assert_eq!(fs::read(game.join("Maps/launcher.db")).unwrap(), b"launcher-only");
     }
 }
