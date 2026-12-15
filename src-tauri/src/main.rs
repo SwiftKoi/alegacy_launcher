@@ -820,8 +820,13 @@ async fn force_close_game() -> Result<(), AppError> {
     }
 }
 
+// 20 января 2027, 00:00 МСК. Одна граница для ярлыка до показа окна и таймера в WebView.
+const NEW_YEAR_END_MS: u64 = 1_800_392_400_000;
+
 #[tauri::command]
-fn set_seasonal_icon(window: tauri::WebviewWindow, winter: bool) -> Result<(), String> {
+async fn set_seasonal_icon(window: tauri::WebviewWindow, winter: bool) -> Result<(), String> {
+    // На Wayland set_icon не меняет значок в панели задач. Обновляем и ярлык при смене сезона.
+    desktop::register(winter);
     let icon = if winter {
         tauri::include_image!("../src/assets/icon-winter.png")
     } else {
@@ -831,7 +836,8 @@ fn set_seasonal_icon(window: tauri::WebviewWindow, winter: bool) -> Result<(), S
 }
 
 fn main() {
-    desktop::register();
+    let end = std::time::UNIX_EPOCH + std::time::Duration::from_millis(NEW_YEAR_END_MS);
+    desktop::register(std::time::SystemTime::now() < end);
     let servers: Vec<ServerConfig> = serde_json::from_str(SERVERS).expect("servers.json собран вместе с лаунчером");
     let settings_path = paths::settings_file();
     let mut settings = Settings::load(&settings_path);
@@ -842,6 +848,7 @@ fn main() {
     }
 
     tauri::Builder::default()
+        .append_invoke_initialization_script(format!(";window.__ALEGACY_NEW_YEAR_END_MS__ = {NEW_YEAR_END_MS};"))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())

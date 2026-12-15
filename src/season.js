@@ -2,7 +2,7 @@
 
 // Одна праздничная версия. Единая дата для всех игроков по московскому времени.
 (() => {
-  const end = Date.parse('2027-01-20T00:00:00+03:00');
+  const end = window.__ALEGACY_NEW_YEAR_END_MS__ ?? 0;
   let timer;
   let iconWinter;
 
