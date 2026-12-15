@@ -1,5 +1,6 @@
 //! Необязательные моды, которые лаунчер везёт с собой. Ставятся как обычные свои моды игрока.
 
+use semver::Version;
 use serde::Serialize;
 use std::{fs, path::Path};
 
@@ -9,6 +10,7 @@ struct Bundled {
     id: &'static str,
     mod_id: &'static str,
     name: &'static str,
+    version: &'static str,
     description: &'static str,
     steps: &'static [&'static str],
     file: &'static str,
@@ -19,7 +21,8 @@ const BUNDLED: &[Bundled] = &[Bundled {
     id: "hitchlog",
     mod_id: "alegacyhitchlog",
     name: "Alegacy Hitch Log",
-    description: "Записывает, что тормозит игру: FPS по модам и отчёты о зависаниях. Работает только у вас, на сервер не влияет.",
+    version: "2.2.0",
+    description: "Помогает найти причину зависаний. Записывает FPS по модам, паузы сборщика мусора и время загрузки справочника. Работает только на вашем компьютере.",
     steps: &[
         "Установите мод и зайдите на сервер. Запись начнётся примерно через 10 секунд.",
         "Поиграйте там, где игра тормозит.",
@@ -36,28 +39,46 @@ const BUNDLED: &[Bundled] = &[Bundled {
 pub struct OptionalMod {
     id: &'static str,
     name: &'static str,
+    version: &'static str,
     description: &'static str,
     steps: &'static [&'static str],
     installed: bool,
+    update_available: bool,
+}
+
+impl Bundled {
+    fn status(&self, installed: &[UserMod]) -> OptionalMod {
+        let mut matches = installed.iter().filter_map(|m| m.info.as_ref())
+            .filter(|info| info.mod_id.eq_ignore_ascii_case(self.mod_id));
+        let current = matches.next();
+        // Не заменяем вручную установленные новые, нестандартные или дублирующиеся сборки.
+        let update_available = current.is_some_and(|info| {
+            matches.next().is_none()
+                && matches!((Version::parse(&info.version), Version::parse(self.version)),
+                    (Ok(old), Ok(new)) if old.cmp_precedence(&new).is_lt())
+        });
+        OptionalMod {
+            id: self.id,
+            name: self.name,
+            version: self.version,
+            description: self.description,
+            steps: self.steps,
+            installed: current.is_some(),
+            update_available,
+        }
+    }
 }
 
 pub fn list(installed: &[UserMod]) -> Vec<OptionalMod> {
-    BUNDLED
-        .iter()
-        .map(|item| OptionalMod {
-            id: item.id,
-            name: item.name,
-            description: item.description,
-            steps: item.steps,
-            installed: installed
-                .iter()
-                .any(|user_mod| user_mod.info.as_ref().is_some_and(|info| info.mod_id.eq_ignore_ascii_case(item.mod_id))),
-        })
-        .collect()
+    BUNDLED.iter().map(|item| item.status(installed)).collect()
 }
 
 pub fn install(root: &Path, scopes: &[String], id: &str) -> Result<(), String> {
     let item = BUNDLED.iter().find(|item| item.id == id).ok_or("Такого мода нет")?;
+    let status = item.status(&usermods::list(root, scopes, &[]));
+    if status.installed && !status.update_available {
+        return Err("Этот мод уже установлен".into());
+    }
     let temp = root.join(".optional");
     fs::create_dir_all(&temp).map_err(|error| error.to_string())?;
     let source = temp.join(item.file);
@@ -82,6 +103,45 @@ mod tests {
         assert!(list(&mods).iter().all(|item| item.installed));
         assert!(!root.join(".optional").exists());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn upgrade_keeps_server_scope_and_installs_the_advertised_version() {
+        use std::io::Write;
+        let root = tempfile::tempdir().unwrap();
+        let scopes = vec![usermods::ALL.to_string(), "main".into()];
+        let dir = root.path().join("main");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("AlegacyHitchLog.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        zip.start_file("modinfo.json", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(br#"{"modid":"alegacyhitchlog","version":"2.0.0","side":"Client"}"#).unwrap();
+        drop(zip.finish().unwrap());
+
+        let status = || BUNDLED[0].status(&usermods::list(root.path(), &scopes, &[]));
+        assert!(status().update_available);
+        install(root.path(), &scopes, "hitchlog").unwrap();
+        let info = usermods::read_info(&path).unwrap();
+        assert_eq!(info.mod_id, BUNDLED[0].mod_id);
+        assert_eq!(info.version, status().version);
+        assert!(!status().update_available);
+        assert!(install(root.path(), &scopes, "hitchlog").is_err());
+        assert!(!root.path().join(usermods::ALL).exists());
+    }
+
+    #[test]
+    fn never_offers_to_downgrade_or_replace_unknown_versions() {
+        let item = &BUNDLED[0];
+        for version in ["2.10.0", "custom", ""] {
+            let user_mod = UserMod {
+                file: item.file.into(), scope: usermods::ALL.into(), in_server_build: false,
+                info: Some(usermods::ModInfo {
+                    mod_id: item.mod_id.into(), name: item.name.into(), version: version.into(),
+                    side: "client".into(), required_on_server: false,
+                }),
+            };
+            assert!(!item.status(&[user_mod]).update_available);
+        }
     }
 
     #[test]

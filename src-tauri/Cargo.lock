@@ -26,6 +26,7 @@ dependencies = [
  "httpdate",
  "image",
  "json5",
+ "semver",
  "serde",
  "serde_json",
  "sysinfo",

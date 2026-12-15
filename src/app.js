@@ -863,13 +863,15 @@ function renderOptionalMods(optional) {
   $('#optional-mods').innerHTML = optional.map((item) => `
     <div class="setting optional-mod">
       <div class="setting-text">
-        <span class="setting-label">${escapeHtml(item.name)}</span>
+        <span class="setting-label">${escapeHtml(item.name)} ${escapeHtml(item.version)}</span>
         <span class="setting-hint">${escapeHtml(item.description)}</span>
         <ol class="optional-steps">${item.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join('')}</ol>
       </div>
       <div class="mod-actions">
         <button class="btn btn-ghost" data-open-logs>Открыть папку логов</button>
-        <button class="btn btn-primary" data-install-optional="${escapeHtml(item.id)}"${item.installed ? ' disabled' : ''}>${item.installed ? 'Установлен' : 'Установить'}</button>
+        <button class="btn btn-primary" data-install-optional="${escapeHtml(item.id)}"${item.installed && !item.updateAvailable ? ' disabled' : ''}>
+          ${item.updateAvailable ? 'Обновить' : item.installed ? 'Установлен' : 'Установить'}
+        </button>
       </div>
     </div>`).join('');
 }
