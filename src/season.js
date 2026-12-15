@@ -4,12 +4,21 @@
 (() => {
   const end = Date.parse('2027-01-20T00:00:00+03:00');
   let timer;
+  let iconWinter;
 
   function refresh() {
     clearTimeout(timer);
     const remaining = end - Date.now();
-    document.documentElement.classList.toggle('new-year', remaining > 0);
-    if (remaining > 0) {
+    const winter = remaining > 0;
+    document.documentElement.classList.toggle('new-year', winter);
+    if (iconWinter !== winter && window.__TAURI__?.core) {
+      iconWinter = winter;
+      window.__TAURI__.core.invoke('set_seasonal_icon', { winter }).catch(error => {
+        iconWinter = undefined;
+        console.warn('Не удалось сменить значок окна', error);
+      });
+    }
+    if (winter) {
       // Короткий таймер учитывает перевод часов и не превышает лимит setTimeout.
       timer = setTimeout(refresh, Math.min(remaining, 60_000));
     }

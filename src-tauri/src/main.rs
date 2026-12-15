@@ -820,6 +820,16 @@ async fn force_close_game() -> Result<(), AppError> {
     }
 }
 
+#[tauri::command]
+fn set_seasonal_icon(window: tauri::WebviewWindow, winter: bool) -> Result<(), String> {
+    let icon = if winter {
+        tauri::include_image!("../src/assets/icon-winter.png")
+    } else {
+        window.app_handle().default_window_icon().ok_or("Нет значка приложения")?.clone()
+    };
+    window.set_icon(icon).map_err(|e| e.to_string())
+}
+
 fn main() {
     desktop::register();
     let servers: Vec<ServerConfig> = serde_json::from_str(SERVERS).expect("servers.json собран вместе с лаунчером");
@@ -838,6 +848,7 @@ fn main() {
         .manage(AppState { settings: Mutex::new(settings), servers, checking_update: AtomicBool::new(false), ready_update: Mutex::new(None), running: Mutex::new(None), version: Mutex::new(None), syncing_mods: AtomicBool::new(false) })
         .invoke_handler(tauri::generate_handler![
             get_state,
+            set_seasonal_icon,
             choose_game_folder,
             select_server,
             update_settings,
