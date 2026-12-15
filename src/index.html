@@ -3,12 +3,13 @@
 <head>
   <meta charset="utf-8">
   <title>Alegacy</title>
+  <script src="season.js"></script>
   <link rel="stylesheet" href="fonts.css">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body data-page="home">
   <div class="backdrop" aria-hidden="true">
-    <img class="backdrop-img" src="assets/market.webp" alt="">
+    <div class="backdrop-img"></div>
     <div class="backdrop-shade"></div>
     <div class="embers"></div>
   </div>
@@ -43,7 +44,9 @@
     <!-- Главная -->
     <section class="page page-home" id="page-home" data-page="home">
       <div class="home-hero">
-        <img src="assets/chronicle.webp" alt="Alegacy" class="home-logo">
+        <div class="winter-only season-title">Новый год 2027</div>
+        <img src="assets/chronicle-winter.webp" alt="Alegacy" class="home-logo winter-only">
+        <img src="assets/chronicle.webp" alt="Alegacy" class="home-logo regular-only">
         <p class="home-tagline">Сервер Vintage Story</p>
         <p class="home-lede">Боссы, квесты и фракции.</p>
       </div>
@@ -144,7 +147,10 @@
 
           <div class="setting">
             <div class="setting-text">
-              <label class="setting-label" for="embers">Тлеющие искры на фоне</label>
+              <label class="setting-label" for="embers">
+                <span class="winter-only">Снег на фоне</span>
+                <span class="regular-only">Тлеющие искры на фоне</span>
+              </label>
             </div>
             <input type="checkbox" class="toggle" id="embers">
           </div>
