@@ -2,6 +2,7 @@
   {
     "version": "0.3.2",
     "date": "2026-12-24",
+    "silent": true,
     "title": "Креатив без пароля, отчёты о лагах и плавные карточки",
     "subtitle": "Быстрый вход на Креатив, помощь с диагностикой фризов в один клик и убраны мерцания при наведении.",
     "cover": "https://alegacy.online/uploads/cities/hub/cities-wide.webp",

@@ -3159,10 +3159,16 @@ async function loadChangelog() {
     changelogData = await invoke('get_changelog');
     if (document.body.dataset.page === 'changelog') renderChangelogPage();
     if (changelogData.updatedFrom !== null && changelogData.entries.length) {
-      setTimeout(() => {
-        if ($('#confirm-modal')?.open || $('#mod-detail-modal')?.open) return;
-        openWhatsNewModal(collectWhatsNewEntries(changelogData), { ackOnClose: true });
-      }, 380);
+      const visible = collectWhatsNewEntries(changelogData).filter((e) => !e.silent);
+      if (!visible.length) {
+        changelogData.updatedFrom = null;
+        invoke('mark_changelog_seen').catch(() => {});
+      } else {
+        setTimeout(() => {
+          if ($('#confirm-modal')?.open || $('#mod-detail-modal')?.open) return;
+          openWhatsNewModal(visible, { ackOnClose: true });
+        }, 380);
+      }
     }
   } catch {}
 }

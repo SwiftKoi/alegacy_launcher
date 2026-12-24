@@ -187,6 +187,8 @@ struct ChangelogEntry {
     #[serde(default)]
     cover: Option<String>,
     #[serde(default)]
+    silent: bool,
+    #[serde(default)]
     highlights: Vec<ChangelogHighlight>,
     #[serde(default)]
     items: Vec<ChangelogItem>,
@@ -1096,8 +1098,8 @@ async fn launch(app: AppHandle, state: State<'_, AppState>) -> Result<AppView, A
             "game-exited",
             GameExited { server: server_id.clone(), success, log_path: log.to_string_lossy().into_owned() },
         );
-        // Если игрок дал согласие — тихо отправляем диагностику после сессии (или при вылете).
-        if consent.as_deref() == Some("allow") && (duration_sec >= 5 || !success) {
+        // Если игрок дал согласие — тихо отправляем диагностику после сессии на Креативе (или при вылете на любом сервере).
+        if consent.as_deref() == Some("allow") && ((server_id == "creative" && duration_sec >= 5) || !success) {
             let reason = if success { "auto" } else { "crash" };
             let _ = reports::send(&reports::ReportInput {
                 server_id: &server_id,
