@@ -25,6 +25,10 @@ pub fn user_mods_dir() -> PathBuf {
     launcher_dir().join("user-mods")
 }
 
+pub fn optimum_dir() -> PathBuf {
+    launcher_dir().join("optimum")
+}
+
 /// Обычная папка данных игры: на Linux `~/.config`, на Windows `%APPDATA%`.
 pub fn default_game_data_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|dir| dir.join("VintagestoryData"))

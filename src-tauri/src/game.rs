@@ -4,9 +4,120 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use sysinfo::{Process, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, RefreshKind, System};
+use sysinfo::{MemoryRefreshKind, Process, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, RefreshKind, System};
 
 pub const EXECUTABLE: &str = if cfg!(windows) { "Vintagestory.exe" } else { "Vintagestory" };
+pub const OPTIMUM_EXECUTABLE: &str = if cfg!(windows) { "optimum.exe" } else { "optimum" };
+
+const LOW_RAM_THRESHOLD_BYTES: u64 = 12 * 1024 * 1024 * 1024;
+
+/// Оптимизированные переменные среды .NET 9/10 для клиента Vintage Story:
+/// - Server GC + DATAS: параллельная сборка мусора без лишнего раздувания памяти
+/// - Dynamic PGO + QuickJitForLoops + ReadyToRun: ускорение старта и горячих циклов рендера/тесселяции
+/// - На ПК с <= 12 ГБ ОЗУ дополнительно ограничивает порог высокого потребления памяти (75%), чтобы не уходить в swap.
+pub fn dotnet_perf_env() -> Vec<(&'static str, &'static str)> {
+    let mut sys = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()));
+    sys.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+    dotnet_perf_env_for_ram(sys.total_memory())
+}
+
+pub fn dotnet_perf_env_for_ram(total_ram_bytes: u64) -> Vec<(&'static str, &'static str)> {
+    let mut vars = vec![
+        ("DOTNET_gcServer", "1"),
+        ("DOTNET_GCDynamicAdaptationMode", "1"),
+        ("DOTNET_TieredPGO", "1"),
+        ("DOTNET_TC_QuickJitForLoops", "1"),
+        ("DOTNET_ReadyToRun", "1"),
+    ];
+    if total_ram_bytes > 0 && total_ram_bytes <= LOW_RAM_THRESHOLD_BYTES {
+        vars.push(("DOTNET_GCHighMemoryPercent", "75"));
+    }
+    vars
+}
+
+/// На Linux-ноутбуках с гибридной графикой (Intel/AMD iGPU + дискретная NVIDIA или AMD)
+/// возвращает переменные PRIME-оффлоада, чтобы игра не запускалась на встройке.
+/// Уже заданные пользователем переменные не перезаписываются.
+#[cfg(target_os = "linux")]
+pub fn discrete_gpu_env() -> Vec<(&'static str, &'static str)> {
+    discrete_gpu_env_from(Path::new("/sys/class/drm"), Path::new("/dev/nvidiactl").exists())
+        .into_iter()
+        .filter(|(k, _)| std::env::var_os(k).is_none())
+        .collect()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn discrete_gpu_env() -> Vec<(&'static str, &'static str)> {
+    Vec::new()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn discrete_gpu_env_from(drm_dir: &Path, has_nvidia_dev: bool) -> Vec<(&'static str, &'static str)> {
+    let Ok(entries) = std::fs::read_dir(drm_dir) else {
+        return Vec::new();
+    };
+    let mut has_boot_gpu = false;
+    let mut has_discrete_nvidia = false;
+    let mut has_discrete_amd = false;
+
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let Some(rest) = name_str.strip_prefix("card") else { continue };
+        if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let dev = entry.path().join("device");
+        let Ok(vendor) = std::fs::read_to_string(dev.join("vendor")) else { continue };
+        let Ok(boot) = std::fs::read_to_string(dev.join("boot_vga")) else { continue };
+        let vendor = vendor.trim();
+        let is_boot = boot.trim() == "1";
+        if is_boot {
+            has_boot_gpu = true;
+        } else if vendor.eq_ignore_ascii_case("0x10de") {
+            has_discrete_nvidia = true;
+        } else if vendor.eq_ignore_ascii_case("0x1002") {
+            has_discrete_amd = true;
+        }
+    }
+
+    if !has_boot_gpu {
+        return Vec::new();
+    }
+    if has_discrete_nvidia && has_nvidia_dev {
+        vec![
+            ("__NV_PRIME_RENDER_OFFLOAD", "1"),
+            ("__VK_LAYER_NV_optimus", "NVIDIA_only"),
+            ("__GLX_VENDOR_LIBRARY_NAME", "nvidia"),
+        ]
+    } else if has_discrete_amd {
+        vec![("DRI_PRIME", "1")]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Читает версию игры из `assets/version-*.txt` (быстро и без запуска процесса), с фолбэком на `--version`.
+pub fn detect_version_fast(dir: &Path) -> Option<String> {
+    if let Ok(entries) = std::fs::read_dir(dir.join("assets")) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if let Some(rest) = s.strip_prefix("version-").and_then(|v| v.strip_suffix(".txt")) {
+                let ver = rest.trim();
+                if !ver.is_empty() {
+                    return Some(ver.to_owned());
+                }
+            }
+        }
+    }
+    read_version(dir).map(|raw| normalize_version(&raw))
+}
+
+pub fn normalize_version(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    trimmed.split_whitespace().next().unwrap_or(trimmed).to_owned()
+}
 
 pub fn is_game_dir(dir: &Path) -> bool {
     dir.join(EXECUTABLE).is_file() && dir.join("VintagestoryAPI.dll").is_file()
@@ -75,13 +186,15 @@ pub fn read_version(dir: &Path) -> Option<String> {
 /// Пока клиент открыт, `--connect` уходит в него через именованный канал, новый не стартует,
 /// и игрок попал бы на сервер с чужим профилем и модами.
 pub fn is_running() -> bool {
-    is_running_named(EXECUTABLE)
+    is_running_named(EXECUTABLE) || is_running_named(OPTIMUM_EXECUTABLE)
 }
 
 /// Закрывает игру, которую лаунчер не запускал. Несохранённое в ней пропадёт, поэтому только по кнопке игрока.
 /// `false`, если игра осталась открытой: например, запущена от имени администратора.
 pub fn force_close() -> bool {
-    force_close_named(EXECUTABLE)
+    let a = force_close_named(EXECUTABLE);
+    let b = force_close_named(OPTIMUM_EXECUTABLE);
+    a && b
 }
 
 fn snapshot() -> System {
@@ -154,6 +267,47 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn discrete_gpu_env_selects_nvidia_or_amd_prime_on_hybrid_systems() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("card0/device")).unwrap();
+        fs::create_dir_all(dir.path().join("card1/device")).unwrap();
+        fs::write(dir.path().join("card0/device/vendor"), "0x10de\n").unwrap();
+        fs::write(dir.path().join("card0/device/boot_vga"), "0\n").unwrap();
+        fs::write(dir.path().join("card1/device/vendor"), "0x8086\n").unwrap();
+        fs::write(dir.path().join("card1/device/boot_vga"), "1\n").unwrap();
+
+        let nv = discrete_gpu_env_from(dir.path(), true);
+        assert!(nv.contains(&("__NV_PRIME_RENDER_OFFLOAD", "1")));
+        assert!(nv.contains(&("__GLX_VENDOR_LIBRARY_NAME", "nvidia")));
+        // Без проприетарного драйвера /dev/nvidiactl не форсим GLX_VENDOR_LIBRARY_NAME=nvidia
+        assert!(discrete_gpu_env_from(dir.path(), false).is_empty());
+
+        fs::write(dir.path().join("card0/device/vendor"), "0x1002\n").unwrap();
+        assert_eq!(discrete_gpu_env_from(dir.path(), false), vec![("DRI_PRIME", "1")]);
+    }
+
+    #[test]
+    fn dotnet_perf_env_adapts_to_ram() {
+        let low = dotnet_perf_env_for_ram(8 * 1024 * 1024 * 1024);
+        assert!(low.contains(&("DOTNET_gcServer", "1")));
+        assert!(low.contains(&("DOTNET_TieredPGO", "1")));
+        assert!(low.contains(&("DOTNET_GCHighMemoryPercent", "75")));
+
+        let high = dotnet_perf_env_for_ram(32 * 1024 * 1024 * 1024);
+        assert!(high.contains(&("DOTNET_gcServer", "1")));
+        assert!(!high.iter().any(|(k, _)| *k == "DOTNET_GCHighMemoryPercent"));
+    }
+
+    #[test]
+    fn detect_version_reads_marker_and_normalizes() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("assets")).unwrap();
+        fs::write(dir.path().join("assets/version-1.22.7.txt"), b"").unwrap();
+        assert_eq!(detect_version_fast(dir.path()).as_deref(), Some("1.22.7"));
+        assert_eq!(normalize_version("v1.22.8 (Stable)"), "1.22.8");
+    }
 
     #[test]
     fn game_dir_needs_executable_and_api() {

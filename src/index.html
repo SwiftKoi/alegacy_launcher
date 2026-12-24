@@ -165,6 +165,22 @@
             </div>
             <input type="text" class="input" id="launch-args" placeholder="--tracelog" spellcheck="false">
           </div>
+
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="dotnet-perf">Alegacy Boost</label>
+              <span class="setting-hint">Оптимизирует запуск игры и работу памяти, снижает микрофризы.</span>
+            </div>
+            <input type="checkbox" class="toggle" id="dotnet-perf">
+          </div>
+
+          <div class="setting">
+            <div class="setting-text">
+              <label class="setting-label" for="use-optimum">Клиент Optimum</label>
+              <span class="setting-hint" id="optimum-setting-hint">Устанавливается в разделе «Моды → Дополнения».</span>
+            </div>
+            <input type="checkbox" class="toggle" id="use-optimum">
+          </div>
         </section>
 
         <section class="settings-group" id="settings-servers" hidden>
@@ -464,6 +480,7 @@
       <div class="mod-detail-tags" id="mod-detail-tags"></div>
       <div class="modal-actions mod-detail-actions">
         <button type="button" class="btn btn-ghost mod-detail-left-btn" id="mod-detail-logs" hidden>Папка логов</button>
+        <button type="button" class="btn btn-danger mod-detail-left-btn" id="mod-detail-remove" hidden>Удалить</button>
         <button type="button" class="btn btn-ghost" id="mod-detail-dismiss">Закрыть</button>
         <button type="button" class="btn btn-primary" id="mod-detail-install" hidden>Установить</button>
         <a class="btn btn-primary" id="mod-detail-link" href="#" hidden>Открыть на ModDB ↗</a>

@@ -6,6 +6,7 @@ mod game;
 mod mods;
 mod modsdrive;
 mod news;
+mod optimum;
 mod optional;
 mod paths;
 mod ping;
@@ -114,6 +115,8 @@ struct PublicSettings {
     use_proxy: bool,
     launch_args: String,
     embers: bool,
+    dotnet_perf: bool,
+    use_optimum: bool,
 }
 
 #[derive(Deserialize)]
@@ -122,6 +125,8 @@ struct SettingsPatch {
     minimize_on_launch: Option<bool>,
     launch_args: Option<String>,
     embers: Option<bool>,
+    dotnet_perf: Option<bool>,
+    use_optimum: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -203,6 +208,7 @@ struct AppState {
     /// Версию узнаём запуском игры, поэтому запоминаем её для текущей папки.
     version: Mutex<Option<(String, Option<String>)>>,
     syncing_mods: AtomicBool,
+    installing_optimum: AtomicBool,
 }
 
 impl AppState {
@@ -213,7 +219,7 @@ impl AppState {
                 return version.clone();
             }
         }
-        let version = game::read_version(Path::new(path));
+        let version = game::detect_version_fast(Path::new(path));
         *cache = Some((path.to_owned(), version.clone()));
         version
     }
@@ -252,6 +258,8 @@ impl AppState {
                 use_proxy: settings.use_proxy,
                 launch_args: settings.launch_args,
                 embers: settings.embers,
+                dotnet_perf: settings.dotnet_perf,
+                use_optimum: settings.use_optimum,
             },
             running_server: self.running.lock().unwrap().clone(),
         }
@@ -488,6 +496,96 @@ async fn install_optional_mod(id: String, state: State<'_, AppState>) -> Result<
 }
 
 #[tauri::command]
+async fn get_optimum_status(check_remote: Option<bool>, state: State<'_, AppState>) -> Result<optimum::OptimumStatus, AppError> {
+    let settings = state.settings.lock().unwrap().clone();
+    let game_dir = settings
+        .game_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|dir| game::is_game_dir(dir));
+    let enabled = settings.use_optimum;
+    let remote = check_remote.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        optimum::status(&paths::optimum_dir(), game_dir.as_deref(), enabled, remote)
+    })
+    .await
+    .map_err(|error| AppError::new("optimum", error.to_string()))
+}
+
+#[tauri::command]
+async fn install_optimum(app: AppHandle, state: State<'_, AppState>) -> Result<optimum::OptimumStatus, AppError> {
+    require_game_closed(&state)?;
+    let game_dir = state
+        .settings
+        .lock()
+        .unwrap()
+        .game_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|dir| game::is_game_dir(dir))
+        .ok_or_else(|| AppError::new("no_game", "Сначала укажите папку с Vintage Story"))?;
+    if state.installing_optimum.swap(true, Ordering::SeqCst) {
+        return Err(AppError::new("optimum_busy", "Optimum уже устанавливается"));
+    }
+
+    let app_handle = app.clone();
+    let gd = game_dir.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        optimum::install(&paths::optimum_dir(), &gd, |progress| {
+            let _ = app_handle.emit("optimum-progress", progress);
+        })
+    })
+    .await;
+    state.installing_optimum.store(false, Ordering::SeqCst);
+
+    result
+        .map_err(|e| AppError::new("optimum", e.to_string()))?
+        .map_err(message_error("optimum"))?;
+
+    state.store(|settings| settings.use_optimum = true)?;
+    Ok(optimum::status(&paths::optimum_dir(), Some(&game_dir), true, false))
+}
+
+#[tauri::command]
+async fn set_optimum_enabled(enabled: bool, state: State<'_, AppState>) -> Result<optimum::OptimumStatus, AppError> {
+    let game_dir = state
+        .settings
+        .lock()
+        .unwrap()
+        .game_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|dir| game::is_game_dir(dir));
+    if enabled {
+        let dir = game_dir
+            .as_deref()
+            .ok_or_else(|| AppError::new("no_game", "Сначала укажите папку с Vintage Story"))?;
+        optimum::runtime_executable(&paths::optimum_dir(), dir).map_err(message_error("optimum"))?;
+    }
+    state.store(|settings| settings.use_optimum = enabled)?;
+    Ok(optimum::status(&paths::optimum_dir(), game_dir.as_deref(), enabled, false))
+}
+
+#[tauri::command]
+async fn remove_optimum(state: State<'_, AppState>) -> Result<optimum::OptimumStatus, AppError> {
+    require_game_closed(&state)?;
+    let game_dir = state
+        .settings
+        .lock()
+        .unwrap()
+        .game_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|dir| game::is_game_dir(dir));
+    tauri::async_runtime::spawn_blocking(|| optimum::uninstall(&paths::optimum_dir(), &paths::profiles_dir()))
+        .await
+        .map_err(|error| AppError::new("optimum", error.to_string()))?
+        .map_err(message_error("optimum"))?;
+    state.store(|settings| settings.use_optimum = false)?;
+    Ok(optimum::status(&paths::optimum_dir(), game_dir.as_deref(), false, false))
+}
+
+#[tauri::command]
 fn open_logs_folder(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
     let selected = state.settings.lock().unwrap().selected_server.clone();
     let folder = paths::profiles_dir().join(selected).join("Logs");
@@ -581,6 +679,18 @@ async fn select_server(id: String, proxy: Option<bool>, state: State<'_, AppStat
 
 #[tauri::command]
 async fn update_settings(patch: SettingsPatch, state: State<'_, AppState>) -> Result<AppView, AppError> {
+    if patch.use_optimum == Some(true) {
+        let game_dir = state
+            .settings
+            .lock()
+            .unwrap()
+            .game_path
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|dir| game::is_game_dir(dir))
+            .ok_or_else(|| AppError::new("no_game", "Сначала укажите папку с Vintage Story"))?;
+        optimum::runtime_executable(&paths::optimum_dir(), &game_dir).map_err(message_error("optimum"))?;
+    }
     state.store(|settings| {
         if let Some(value) = patch.minimize_on_launch {
             settings.minimize_on_launch = value;
@@ -590,6 +700,12 @@ async fn update_settings(patch: SettingsPatch, state: State<'_, AppState>) -> Re
         }
         if let Some(value) = patch.embers {
             settings.embers = value;
+        }
+        if let Some(value) = patch.dotnet_perf {
+            settings.dotnet_perf = value;
+        }
+        if let Some(value) = patch.use_optimum {
+            settings.use_optimum = value;
         }
     })?;
     Ok(state.view())
@@ -863,10 +979,16 @@ async fn launch(app: AppHandle, state: State<'_, AppState>) -> Result<AppView, A
     let output = fs::File::create(&output_path).map_err(AppError::io)?;
     let errors = output.try_clone().map_err(AppError::io)?;
 
-    let mut command = Command::new(game_dir.join(game::EXECUTABLE));
+    let (run_dir, executable) = if settings.use_optimum {
+        optimum::runtime_executable(&paths::optimum_dir(), &game_dir).map_err(message_error("optimum"))?
+    } else {
+        (game_dir.clone(), game_dir.join(game::EXECUTABLE))
+    };
+
+    let mut command = Command::new(&executable);
     // Игра ищет относительный Mods в рабочей папке, как и в run.sh.
     command
-        .current_dir(&game_dir)
+        .current_dir(&run_dir)
         .arg("--dataPath")
         .arg(&profile)
         .arg("--connect")
@@ -878,7 +1000,16 @@ async fn launch(app: AppHandle, state: State<'_, AppState>) -> Result<AppView, A
         command.arg("--pw").arg(password);
     }
     command.args(settings.launch_args.split_whitespace());
-    let fonts = game_dir.join("fonts.conf");
+    if settings.dotnet_perf {
+        for (key, value) in game::dotnet_perf_env() {
+            command.env(key, value);
+        }
+    }
+    for (key, value) in game::discrete_gpu_env() {
+        command.env(key, value);
+    }
+    let fonts = run_dir.join("fonts.conf");
+    let fonts = if fonts.is_file() { fonts } else { game_dir.join("fonts.conf") };
     if cfg!(target_os = "linux") && fonts.is_file() {
         command.env("FONTCONFIG_FILE", fonts);
     }
@@ -982,6 +1113,7 @@ fn main() {
             running: Mutex::new(None),
             version: Mutex::new(None),
             syncing_mods: AtomicBool::new(false),
+            installing_optimum: AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![
             get_state,
@@ -1006,6 +1138,10 @@ fn main() {
             set_client_setting,
             list_user_mods,
             install_optional_mod,
+            get_optimum_status,
+            install_optimum,
+            set_optimum_enabled,
+            remove_optimum,
             open_logs_folder,
             clear_cache,
             force_close_game,

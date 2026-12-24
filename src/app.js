@@ -739,6 +739,23 @@ function renderSettings() {
   document.body.classList.toggle('no-embers', !settings.embers);
   $('#embers').checked = settings.embers;
   $('#hide-on-launch').checked = settings.minimizeOnLaunch;
+  if ($('#dotnet-perf')) $('#dotnet-perf').checked = Boolean(settings.dotnetPerf);
+  if ($('#use-optimum')) {
+    const optInstalled = Boolean(optimumStatus?.installed && !optimumStatus?.needsReinstall);
+    $('#use-optimum').checked = Boolean(settings.useOptimum && optInstalled);
+    const hint = $('#optimum-setting-hint');
+    if (hint) {
+      if (optimumStatus?.unsupportedReason) {
+        hint.textContent = optimumStatus.unsupportedReason;
+      } else if (optimumStatus?.needsReinstall) {
+        hint.textContent = 'Версия игры изменилась — обновите Optimum в разделе «Моды → Дополнения».';
+      } else if (optimumStatus?.installed) {
+        hint.textContent = `Установлен v${optimumStatus.installedVersion} для VS ${optimumStatus.gameVersion || '—'} (изолированная папка).`;
+      } else {
+        hint.textContent = 'Не установлен — включите или установите в разделе «Моды → Дополнения».';
+      }
+    }
+  }
   if (document.activeElement !== $('#launch-args')) $('#launch-args').value = settings.launchArgs;
 
   const restricted = servers.filter((s) => s.restricted);
@@ -758,10 +775,34 @@ function renderSettings() {
     </div>`).join('');
 }
 
-$('#settings-change-path').addEventListener('click', () => call('choose_game_folder'));
+$('#settings-change-path').addEventListener('click', async () => {
+  if (await call('choose_game_folder')) refreshOptimumStatus(false);
+});
 $('#embers').addEventListener('change', (e) => call('update_settings', { patch: { embers: e.target.checked } }));
 $('#hide-on-launch').addEventListener('change', (e) => call('update_settings', { patch: { minimizeOnLaunch: e.target.checked } }));
 $('#launch-args').addEventListener('change', (e) => call('update_settings', { patch: { launchArgs: e.target.value.trim() } }));
+$('#dotnet-perf')?.addEventListener('change', async (e) => {
+  const ok = await call('update_settings', { patch: { dotnetPerf: e.target.checked } });
+  if (ok) renderOptionalMods(optionalModsList);
+});
+$('#use-optimum')?.addEventListener('change', async (e) => {
+  const want = e.target.checked;
+  if (want && (!optimumStatus?.installed || optimumStatus?.needsReinstall)) {
+    e.target.checked = false;
+    if (optimumStatus?.unsupportedReason) {
+      toast(optimumStatus.unsupportedReason);
+      return;
+    }
+    const ok = await confirmAction({
+      title: 'Установить клиент Optimum?',
+      text: `Лаунчер скачает официальный оверлей (~10 МБ) для вашей Vintage Story ${optimumStatus?.gameVersion || ''} в изолированную папку, не изменяя файлы игры.`,
+      ok: 'Установить',
+    });
+    if (ok) await installOptimumFlow();
+    return;
+  }
+  await toggleOptimumFlow(want);
+});
 
 $('#server-passwords').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-save-password]');
@@ -969,12 +1010,140 @@ let addonsCategory = 'all';
 let serverModsCatalog = null; // { groups: [...], total: number, byId: Map, offline: bool }
 let serverModsLoading = false;
 let serverModsCategory = 'all';
+let optimumStatus = null;
+let optimumBusy = false;
+let optimumProgress = null;
+
+function buildAllAddons() {
+  const dotnetOn = Boolean(app?.settings?.dotnetPerf);
+  const opt = optimumStatus;
+  const optInstalled = Boolean(opt?.installed);
+  const optEnabled = Boolean(opt?.enabled && app?.settings?.useOptimum);
+  const optVer = optInstalled
+    ? `v${opt.installedVersion}${opt.gameVersion ? ` · VS ${opt.gameVersion}` : ''}`
+    : (opt?.latestVersion ? `v${opt.latestVersion}${opt.gameVersion ? ` · VS ${opt.gameVersion}` : ''}` : (opt?.gameVersion ? `VS ${opt.gameVersion}` : 'Оверлей клиента'));
+
+  const runtimeAddons = [
+    {
+      id: '__optimum__',
+      kind: 'optimum',
+      name: 'Optimum Client',
+      versionLabel: optVer,
+      category: 'Производительность',
+      description: 'Оптимизированный клиентский движок Vintage Story: стабильный FPS, быстрый рендер чанков, FSR 1.0 и меньше фризов. Ставится в отдельную папку без изменения оригинальной игры.',
+      steps: [
+        'Скачивает официальный оверлей Optimum (~10 МБ) с GitHub Releases и проверяет SHA-256.',
+        'Автоматически подбирает версию Optimum под вашу установленную Vintage Story и собирает изолированную копию (исходная папка игры остаётся нетронутой).',
+        'При установке один раз применяет патчи к изолированной копии — дальнейшие запуски мгновенные.',
+        'В любой момент можно выключить или полностью удалить без переустановки игры.',
+        'Работает только с официальным клиентом Vintage Story на Windows x64 и Linux x64.',
+      ],
+      icon: 'https://raw.githubusercontent.com/StratumServer/Optimum/main/logo.svg',
+      url: 'https://mods.vintagestory.at/optimum',
+      installed: optEnabled,
+      optStatus: opt,
+    },
+    {
+      id: '__dotnet_perf__',
+      kind: 'dotnet',
+      name: 'Alegacy Boost',
+      versionLabel: 'Ускорение запуска и памяти',
+      category: 'Производительность',
+      description: 'Включает оптимизированный режим работы .NET при запуске игры: параллельный Server GC + DATAS, Dynamic PGO и быстрый JIT циклов. Снижает микрофризы и ускоряет вход.',
+      steps: [
+        'DOTNET_gcServer=1 — параллельная сборка мусора на всех ядрах вместо долгих пауз главного потока.',
+        'DOTNET_GCDynamicAdaptationMode=1 (DATAS) — адаптивный размер кучи, чтобы игра не занимала лишнюю ОЗУ.',
+        'DOTNET_TieredPGO=1 и DOTNET_TC_QuickJitForLoops=1 — ускорение старта и профильная оптимизация горячих циклов рендера.',
+        'DOTNET_ReadyToRun=1 — использование предкомпилированных образов для быстрого запуска.',
+        'На ПК с 12 ГБ ОЗУ и меньше дополнительно выставляется DOTNET_GCHighMemoryPercent=75 против ухода в swap.',
+      ],
+      icon: '',
+      url: '',
+      installed: dotnetOn,
+    },
+  ];
+
+  return [
+    ...runtimeAddons,
+    ...optionalModsList.map((m) => ({ ...m, kind: 'mod', versionLabel: `v${m.version}` })),
+  ];
+}
+
+async function refreshOptimumStatus(checkRemote = false) {
+  try {
+    optimumStatus = await invoke('get_optimum_status', { checkRemote });
+    if (app) renderSettings();
+    renderOptionalMods(optionalModsList);
+  } catch {}
+}
+
+async function installOptimumFlow() {
+  if (optimumBusy) return;
+  optimumBusy = true;
+  optimumProgress = { phase: 'lookup', done: 0, total: 0, text: 'Подготовка установки Optimum…' };
+  renderOptionalMods(optionalModsList);
+  try {
+    optimumStatus = await invoke('install_optimum');
+    app = await invoke('get_state');
+    renderSettings();
+    toast(`Optimum v${optimumStatus.installedVersion} установлен и включён`);
+  } catch (error) {
+    toast(error.message || String(error));
+  } finally {
+    optimumBusy = false;
+    optimumProgress = null;
+    renderOptionalMods(optionalModsList);
+  }
+}
+
+async function toggleOptimumFlow(enabled) {
+  if (optimumBusy) return;
+  try {
+    optimumStatus = await invoke('set_optimum_enabled', { enabled });
+    app = await invoke('get_state');
+    renderSettings();
+    renderOptionalMods(optionalModsList);
+    toast(enabled ? 'Клиент Optimum включён' : 'Клиент Optimum выключен — используется обычная игра');
+  } catch (error) {
+    toast(error.message || String(error));
+    if (app) renderSettings();
+  }
+}
+
+async function removeOptimumFlow() {
+  if (optimumBusy) return;
+  const ok = await confirmAction({
+    title: 'Удалить клиент Optimum?',
+    text: 'Изолированная папка и кэш Optimum будут удалены. Исходные файлы Vintage Story не затронуты.',
+    ok: 'Удалить',
+  });
+  if (!ok) return;
+  optimumBusy = true;
+  renderOptionalMods(optionalModsList);
+  try {
+    optimumStatus = await invoke('remove_optimum');
+    app = await invoke('get_state');
+    renderSettings();
+    toast('Клиент Optimum удалён');
+  } catch (error) {
+    toast(error.message || String(error));
+  } finally {
+    optimumBusy = false;
+    renderOptionalMods(optionalModsList);
+  }
+}
+
+listen('optimum-progress', ({ payload }) => {
+  optimumProgress = payload;
+  renderOptionalMods(optionalModsList);
+});
 
 function updateModsHeroMeta() {
   const meta = $('#mods-hero-meta');
   if (!meta) return;
+  const totalAddons = optionalModsList.length + 2;
   const parts = [
-    `<span>${wikiSvg('fa-star')} ${pluralRu(optionalModsList.length, 'дополнение', 'дополнения', 'дополнений')}</span>`,
+    `<span>${wikiSvg('fa-star')} ${pluralRu(totalAddons, 'дополнение', 'дополнения', 'дополнений')}</span>`,
     `<span>${wikiSvg('fa-cube')} ${pluralRu(userModsCount, 'свой мод', 'своих мода', 'своих модов')}</span>`,
   ];
   if (serverModsCatalog) {
@@ -999,21 +1168,69 @@ function setModsTab(tab) {
   if (scroller) scroller.scrollTop = 0;
 }
 
+function renderOptimumCardFooter(item) {
+  const opt = item.optStatus;
+  if (optimumBusy) {
+    return `<button type="button" class="btn btn-sm btn-ghost" disabled>Установка…</button>`;
+  }
+  if (opt?.unsupportedReason && !opt.installed) {
+    return `<button type="button" class="btn btn-sm btn-ghost" disabled title="${escapeHtml(opt.unsupportedReason)}">Недоступно</button>`;
+  }
+  if (!opt?.installed) {
+    return `<button type="button" class="btn btn-sm btn-primary" data-install-optimum>Установить</button>`;
+  }
+  if (opt.needsReinstall) {
+    return `<div class="addon-card-actions">
+      <button type="button" class="btn btn-sm btn-primary" data-install-optimum>Переустановить</button>
+    </div>`;
+  }
+  const toggleBtn = opt.enabled
+    ? `<button type="button" class="btn btn-sm btn-active" data-toggle-optimum="false">Включён</button>`
+    : `<button type="button" class="btn btn-sm btn-ghost" data-toggle-optimum="true">Включить</button>`;
+  const updateBtn = opt.updateAvailable
+    ? `<button type="button" class="btn btn-sm btn-primary" data-install-optimum>Обновить</button>`
+    : '';
+  return `<div class="addon-card-actions">${updateBtn}${toggleBtn}</div>`;
+}
+
+function renderAddonProgress(item) {
+  if (item.kind !== 'optimum') return '';
+  if (optimumBusy && optimumProgress) {
+    const pct = optimumProgress.total > 0
+      ? Math.min(100, Math.round((optimumProgress.done / optimumProgress.total) * 100))
+      : 100;
+    const suffix = optimumProgress.total > 0 ? ` (${pct}%)` : '';
+    return `<div class="addon-progress">
+      <span class="addon-progress-text">${escapeHtml(optimumProgress.text)}${suffix}</span>
+      <div class="addon-progress-bar"><div class="addon-progress-fill" style="width:${pct}%"></div></div>
+    </div>`;
+  }
+  const opt = item.optStatus;
+  if (opt?.needsReinstall) {
+    return `<p class="addon-hint is-warn">Игра обновилась или сменилась папка — переустановите Optimum.</p>`;
+  }
+  if (opt?.unsupportedReason && !opt.installed) {
+    return `<p class="addon-hint">${escapeHtml(opt.unsupportedReason)}</p>`;
+  }
+  return '';
+}
+
 function renderOptionalMods(optional) {
   optionalModsList = optional;
+  const all = buildAllAddons();
   const addonsCount = $('#mods-tab-addons-count');
-  if (addonsCount) addonsCount.textContent = String(optional.length);
+  if (addonsCount) addonsCount.textContent = String(all.length);
   updateModsHeroMeta();
 
-  const cats = [...new Set(optional.map((x) => x.category).filter(Boolean))];
+  const cats = [...new Set(all.map((x) => x.category).filter(Boolean))];
   const catsEl = $('#addons-cats');
   if (catsEl) {
     if (cats.length > 1) {
       catsEl.hidden = false;
       catsEl.innerHTML = [
-        `<button type="button" class="smod-cat-chip" data-addon-cat="all" aria-pressed="${addonsCategory === 'all'}">Все <span>${optional.length}</span></button>`,
+        `<button type="button" class="smod-cat-chip" data-addon-cat="all" aria-pressed="${addonsCategory === 'all'}">Все <span>${all.length}</span></button>`,
         ...cats.map((c) => {
-          const n = optional.filter((x) => x.category === c).length;
+          const n = all.filter((x) => x.category === c).length;
           return `<button type="button" class="smod-cat-chip" data-addon-cat="${escapeHtml(c)}" aria-pressed="${addonsCategory === c}">${escapeHtml(c)} <span>${n}</span></button>`;
         }),
       ].join('');
@@ -1024,28 +1241,44 @@ function renderOptionalMods(optional) {
     }
   }
 
-  const visible = addonsCategory === 'all' ? optional : optional.filter((x) => x.category === addonsCategory);
-  $('#optional-mods').innerHTML = visible.map((item) => `
+  const visible = addonsCategory === 'all' ? all : all.filter((x) => x.category === addonsCategory);
+  $('#optional-mods').innerHTML = visible.map((item) => {
+    let footAction;
+    if (item.kind === 'optimum') {
+      footAction = renderOptimumCardFooter(item);
+    } else if (item.kind === 'dotnet') {
+      footAction = item.installed
+        ? `<button type="button" class="btn btn-sm btn-active" data-toggle-dotnet="false">Включено</button>`
+        : `<button type="button" class="btn btn-sm btn-primary" data-toggle-dotnet="true">Включить</button>`;
+    } else {
+      footAction = `<button type="button" class="btn btn-sm ${item.installed && !item.updateAvailable ? 'btn-ghost' : 'btn-primary'}" data-install-optional="${escapeHtml(item.id)}"${item.installed && !item.updateAvailable ? ' disabled' : ''}>
+          ${item.updateAvailable ? 'Обновить' : item.installed ? 'Установлен' : 'Установить'}
+        </button>`;
+    }
+    const artIcon = item.icon
+      ? `<img src="${escapeHtml(item.icon)}" alt="" loading="lazy" decoding="async">`
+      : wikiSvg(item.kind === 'dotnet' ? 'fa-bolt' : 'fa-star', 'wiki-svg wiki-svg-lg');
+    return `
     <article class="smod-card addon-card${item.installed ? ' is-installed' : ''}" data-optional-info="${escapeHtml(item.id)}">
       <div class="smod-card-head">
-        <span class="smod-art addon-art">${item.icon ? `<img src="${escapeHtml(item.icon)}" alt="" loading="lazy" decoding="async">` : wikiSvg('fa-star', 'wiki-svg wiki-svg-lg')}</span>
+        <span class="smod-art addon-art">${artIcon}</span>
         <div class="smod-card-titles">
           <span class="smod-title">${escapeHtml(item.name)}</span>
-          <span class="smod-sub">v${escapeHtml(item.version)}</span>
+          <span class="smod-sub">${escapeHtml(item.versionLabel)}</span>
         </div>
       </div>
       <p class="smod-desc addon-desc">${escapeHtml(item.description)}</p>
+      ${renderAddonProgress(item)}
       <div class="addon-card-foot">
         <button type="button" class="opt-link-btn" data-optional-info="${escapeHtml(item.id)}">Подробнее</button>
-        <button type="button" class="btn btn-sm ${item.installed && !item.updateAvailable ? 'btn-ghost' : 'btn-primary'}" data-install-optional="${escapeHtml(item.id)}"${item.installed && !item.updateAvailable ? ' disabled' : ''}>
-          ${item.updateAvailable ? 'Обновить' : item.installed ? 'Установлен' : 'Установить'}
-        </button>
+        ${footAction}
       </div>
-    </article>`).join('');
+    </article>`;
+  }).join('');
 }
 
 function openOptionalDetail(id) {
-  const item = optionalModsList.find((x) => x.id === id);
+  const item = buildAllAddons().find((x) => x.id === id);
   const modal = $('#mod-detail-modal');
   if (!item || !modal) return;
 
@@ -1053,10 +1286,10 @@ function openOptionalDetail(id) {
   art.className = item.icon ? 'mod-detail-art' : 'mod-detail-art is-opt';
   art.innerHTML = item.icon
     ? `<img src="${escapeHtml(item.icon)}" alt="" decoding="async">`
-    : wikiSvg('fa-star', 'wiki-svg wiki-svg-lg');
+    : wikiSvg(item.kind === 'dotnet' ? 'fa-bolt' : 'fa-star', 'wiki-svg wiki-svg-lg');
 
   $('#mod-detail-title').textContent = item.name;
-  $('#mod-detail-stats').textContent = `v${item.version} · Только клиент`;
+  $('#mod-detail-stats').textContent = `${item.versionLabel} · Только клиент`;
   $('#mod-detail-desc').textContent = item.description;
 
   const stepsEl = $('#mod-detail-steps');
@@ -1073,12 +1306,38 @@ function openOptionalDetail(id) {
   tagsEl.innerHTML = '';
 
   $('#mod-detail-logs').hidden = !item.showLogsButton;
+  const removeBtn = $('#mod-detail-remove');
+  if (removeBtn) {
+    removeBtn.hidden = !(item.kind === 'optimum' && item.optStatus?.installed);
+  }
   const instBtn = $('#mod-detail-install');
   if (instBtn) {
     instBtn.hidden = false;
-    instBtn.dataset.installOptional = item.id;
-    instBtn.disabled = Boolean(item.installed && !item.updateAvailable);
-    instBtn.textContent = item.updateAvailable ? 'Обновить' : item.installed ? 'Установлен' : 'Установить';
+    delete instBtn.dataset.installOptional;
+    delete instBtn.dataset.modalAction;
+    if (item.kind === 'optimum') {
+      const opt = item.optStatus;
+      if (optimumBusy) {
+        instBtn.disabled = true;
+        instBtn.textContent = 'Установка…';
+      } else if (!opt?.installed || opt.needsReinstall || opt.updateAvailable) {
+        instBtn.disabled = Boolean(opt?.unsupportedReason && !opt?.installed);
+        instBtn.dataset.modalAction = 'install-optimum';
+        instBtn.textContent = opt?.needsReinstall ? 'Переустановить' : opt?.updateAvailable ? 'Обновить' : 'Установить';
+      } else {
+        instBtn.disabled = false;
+        instBtn.dataset.modalAction = opt.enabled ? 'disable-optimum' : 'enable-optimum';
+        instBtn.textContent = opt.enabled ? 'Выключить' : 'Включить';
+      }
+    } else if (item.kind === 'dotnet') {
+      instBtn.disabled = false;
+      instBtn.dataset.modalAction = item.installed ? 'disable-dotnet' : 'enable-dotnet';
+      instBtn.textContent = item.installed ? 'Выключить' : 'Включить';
+    } else {
+      instBtn.dataset.installOptional = item.id;
+      instBtn.disabled = Boolean(item.installed && !item.updateAvailable);
+      instBtn.textContent = item.updateAvailable ? 'Обновить' : item.installed ? 'Установлен' : 'Установить';
+    }
   }
   const link = $('#mod-detail-link');
   if (link) {
@@ -1143,6 +1402,7 @@ async function userModsAction(command, args) {
 
 function refreshUserMods() {
   const done = beginPageLoad('mods', 'Загрузка модов…');
+  refreshOptimumStatus(true);
   return userModsAction('list_user_mods').finally(done);
 }
 
@@ -1356,6 +1616,8 @@ function openModDetail(id) {
   }
   const logsBtn = $('#mod-detail-logs');
   if (logsBtn) logsBtn.hidden = true;
+  const removeBtn = $('#mod-detail-remove');
+  if (removeBtn) removeBtn.hidden = true;
   const instBtn = $('#mod-detail-install');
   if (instBtn) instBtn.hidden = true;
 
@@ -1411,7 +1673,32 @@ $('#mod-detail-dismiss')?.addEventListener('click', () => $('#mod-detail-modal')
 $('#mod-detail-logs')?.addEventListener('click', () => {
   invoke('open_logs_folder').catch((error) => toast(error.message || String(error)));
 });
+$('#mod-detail-remove')?.addEventListener('click', async () => {
+  $('#mod-detail-modal').close();
+  await removeOptimumFlow();
+});
 $('#mod-detail-install')?.addEventListener('click', async (e) => {
+  const action = e.currentTarget.dataset.modalAction;
+  if (action === 'install-optimum') {
+    $('#mod-detail-modal').close();
+    await installOptimumFlow();
+    return;
+  }
+  if (action === 'enable-optimum' || action === 'disable-optimum') {
+    $('#mod-detail-modal').close();
+    await toggleOptimumFlow(action === 'enable-optimum');
+    return;
+  }
+  if (action === 'enable-dotnet' || action === 'disable-dotnet') {
+    const enable = action === 'enable-dotnet';
+    const ok = await call('update_settings', { patch: { dotnetPerf: enable } });
+    if (ok) {
+      renderOptionalMods(optionalModsList);
+      toast(enable ? 'Alegacy Boost включён' : 'Alegacy Boost выключен');
+    }
+    $('#mod-detail-modal').close();
+    return;
+  }
   const id = e.currentTarget.dataset.installOptional;
   if (!id) return;
   await userModsAction('install_optional_mod', { id });
@@ -1428,7 +1715,27 @@ $('#mod-detail-link')?.addEventListener('click', (e) => {
 });
 
 $('#mods-add').addEventListener('click', () => userModsAction('add_user_mod'));
-$('#optional-mods').addEventListener('click', (e) => {
+$('#optional-mods').addEventListener('click', async (e) => {
+  const optInstall = e.target.closest('[data-install-optimum]');
+  if (optInstall) {
+    installOptimumFlow();
+    return;
+  }
+  const optToggle = e.target.closest('[data-toggle-optimum]');
+  if (optToggle) {
+    toggleOptimumFlow(optToggle.dataset.toggleOptimum === 'true');
+    return;
+  }
+  const dotnetToggle = e.target.closest('[data-toggle-dotnet]');
+  if (dotnetToggle) {
+    const enable = dotnetToggle.dataset.toggleDotnet === 'true';
+    const ok = await call('update_settings', { patch: { dotnetPerf: enable } });
+    if (ok) {
+      renderOptionalMods(optionalModsList);
+      toast(enable ? 'Alegacy Boost включён' : 'Alegacy Boost выключен');
+    }
+    return;
+  }
   const install = e.target.closest('[data-install-optional]');
   if (install) {
     userModsAction('install_optional_mod', { id: install.dataset.installOptional });
@@ -1554,6 +1861,7 @@ const WIKI_ICONS = {
   'fa-user': '<circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/>',
   'fa-cube': '<path d="M12 2 3 7v10l9 5 9-5V7l-9-5z"/><path d="M3 7l9 5 9-5M12 12v10"/>',
   'fa-star': '<polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/>',
+  'fa-bolt': '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
   'fa-file-alt': '<path d="M6 3h9l4 4v14H6V3z"/><path d="M9 12h6M9 16h4"/>',
   'fa-home': '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M9.5 20v-6h5v6"/>',
   'fa-handshake': '<path d="M11 17a2 2 0 0 1-2.8 0L4 12.8a2 2 0 0 1 0-2.8l2-2a2 2 0 0 1 2.8 0L12 11l3.2-3a2 2 0 0 1 2.8 0l2 2a2 2 0 0 1 0 2.8L15.8 17a2 2 0 0 1-2.8 0L11 15"/>',
@@ -2795,6 +3103,7 @@ renderNewsFilters();
 renderNewsList();
 invoke('get_state').then((view) => {
   apply(view);
+  refreshOptimumStatus(false);
   refreshPing();
   setInterval(refreshPing, 30000);
   refreshStatus();

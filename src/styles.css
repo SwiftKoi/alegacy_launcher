@@ -4015,6 +4015,60 @@ html:not(.new-year) .winter-only,
   gap: 10px;
 }
 
+.addon-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.addon-hint {
+  margin: -2px 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.addon-hint.is-warn {
+  color: #f6c478;
+}
+
+.addon-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 2px 0 6px;
+}
+
+.addon-progress-text {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.addon-progress-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.addon-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-light);
+  transition: width 120ms ease;
+}
+
+.btn-active {
+  background: rgba(74, 222, 128, 0.16);
+  border-color: rgba(74, 222, 128, 0.42);
+  color: #bbf7d0;
+}
+
+.btn-active:hover:not(:disabled) {
+  background: rgba(74, 222, 128, 0.24);
+  border-color: rgba(74, 222, 128, 0.58);
+}
+
 /* Подвкладка «Мои моды» */
 .mods-panel {
   border-radius: 12px;
