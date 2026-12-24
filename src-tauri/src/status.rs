@@ -11,7 +11,7 @@ use std::{
 const LIST: &str = "https://masterserver.vintagestory.at/api/v1/servers/list";
 const DEFAULT_PORT: &str = "42420";
 const MAX_SIZE: u64 = 32 * 1024 * 1024;
-const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+const PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
 /// Запрос статуса из протокола игры: длина кадра и пакет клиента с кодом 15. Число игроков сервер в ответ не сообщает.
 const QUERY: [u8; 8] = [0, 0, 0, 4, 8, 15, 0x52, 0];
 

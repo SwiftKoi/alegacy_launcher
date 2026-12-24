@@ -35,6 +35,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 const SERVERS: &str = include_str!("../servers.json");
+const CHANGELOG: &str = include_str!("../changelog.json");
 /// Если игра закрылась быстрее, она не успела открыть свой лог: причину ищем в выводе процесса.
 const QUICK_EXIT_SECONDS: u64 = 15;
 
@@ -147,9 +148,55 @@ struct GameExited {
     log_path: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangelogHighlight {
+    title: String,
+    text: String,
+    #[serde(default)]
+    image: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
+    cta: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangelogItem {
+    tag: String,
+    text: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangelogEntry {
+    version: String,
+    date: String,
+    title: String,
+    #[serde(default)]
+    subtitle: Option<String>,
+    #[serde(default)]
+    cover: Option<String>,
+    #[serde(default)]
+    highlights: Vec<ChangelogHighlight>,
+    #[serde(default)]
+    items: Vec<ChangelogItem>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangelogView {
+    current_version: String,
+    updated_from: Option<String>,
+    entries: Vec<ChangelogEntry>,
+}
+
 struct AppState {
     settings: Mutex<Settings>,
     servers: Vec<ServerConfig>,
+    changelog: Vec<ChangelogEntry>,
+    updated_from: Mutex<Option<String>>,
     checking_update: AtomicBool,
     ready_update: Mutex<Option<updates::Ready>>,
     running: Mutex<Option<String>>,
@@ -402,7 +449,7 @@ fn user_mods_view(servers: &[ServerConfig]) -> UserModsView {
     let scopes = mod_scopes(servers);
     let builds: Vec<(String, PathBuf)> =
         servers.iter().map(|server| (server.id.clone(), paths::profiles_dir().join(&server.id).join("Mods"))).collect();
-    let names = std::iter::once((usermods::ALL.to_string(), "Оба сервера".to_string()))
+    let names = std::iter::once((usermods::ALL.to_string(), "Все серверы".to_string()))
         .chain(servers.iter().map(|server| (server.id.clone(), server.name.clone())))
         .collect();
     let mods = usermods::list(&paths::user_mods_dir(), &scopes, &builds);
@@ -476,6 +523,23 @@ async fn remove_user_mod(file: String, scope: String, state: State<'_, AppState>
 #[tauri::command]
 async fn get_state(state: State<'_, AppState>) -> Result<AppView, AppError> {
     Ok(state.view())
+}
+
+#[tauri::command]
+fn get_changelog(state: State<'_, AppState>) -> ChangelogView {
+    ChangelogView {
+        current_version: env!("CARGO_PKG_VERSION").to_string(),
+        updated_from: state.updated_from.lock().unwrap().clone(),
+        entries: state.changelog.clone(),
+    }
+}
+
+#[tauri::command]
+fn mark_changelog_seen(state: State<'_, AppState>) -> Result<(), AppError> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    state.store(|settings| settings.last_seen_version = Some(current))?;
+    *state.updated_from.lock().unwrap() = None;
+    Ok(())
 }
 
 #[tauri::command]
@@ -632,8 +696,15 @@ async fn fetch_news() -> Result<news::NewsView, AppError> {
 }
 
 #[tauri::command]
+async fn get_cached_site_data() -> Result<news::SiteCacheView, AppError> {
+    tauri::async_runtime::spawn_blocking(|| news::read_cached(&paths::launcher_dir()))
+        .await
+        .map_err(|error| AppError::new("io", error.to_string()))
+}
+
+#[tauri::command]
 async fn fetch_wiki_index() -> Result<serde_json::Value, AppError> {
-    site_data(news::wiki_index).await
+    site_data(|| news::wiki_index(&paths::launcher_dir().join("wiki-index.json"))).await
 }
 
 #[tauri::command]
@@ -643,7 +714,16 @@ async fn fetch_wiki_page(slug: String) -> Result<serde_json::Value, AppError> {
 
 #[tauri::command]
 async fn fetch_rules() -> Result<String, AppError> {
-    site_data(news::rules_page).await
+    site_data(|| news::rules_page(&paths::launcher_dir().join("rules-cache.html"))).await
+}
+
+#[tauri::command]
+async fn fetch_server_mods() -> Result<news::ModsCatalogView, AppError> {
+    tauri::async_runtime::spawn_blocking(|| news::mods_catalog(&paths::launcher_dir().join("mods-catalog.html")))
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| AppError::new("site_unavailable", "Не удалось загрузить каталог модов сервера"))
 }
 
 async fn site_data<T: Send + 'static>(load: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, AppError> {
@@ -673,18 +753,39 @@ async fn server_status(state: State<'_, AppState>) -> Result<Vec<StatusView>, Ap
         .filter(|(_, address, _)| !address.is_empty())
         .collect();
     tauri::async_runtime::spawn_blocking(move || {
-        // Без общего списка онлайн игрового сервера неизвестен, но тестовый всё равно можно спросить напрямую.
-        let list = targets.iter().any(|(_, _, listed)| *listed).then(status::fetch).and_then(Result::ok);
-        targets
-            .into_iter()
-            .filter_map(|(id, address, listed)| {
-                if !listed {
-                    return Some(StatusView { online: status::probe(&address), id, players: None, max: None });
-                }
-                let online = list.as_ref()?.find(&address);
-                Some(StatusView { id, online: online.is_some(), players: online.map(|o| o.players), max: online.map(|o| o.max) })
-            })
-            .collect()
+        // Мастер-список и прямые TCP-пробы незарегистрированных серверов идут параллельно.
+        let need_list = targets.iter().any(|(_, _, listed)| *listed);
+        thread::scope(|scope| {
+            let list_job = need_list.then(|| scope.spawn(|| status::fetch().ok()));
+            let probe_jobs: Vec<_> = targets
+                .iter()
+                .map(|(id, address, listed)| {
+                    let probe = (!*listed).then(|| {
+                        let addr = address.clone();
+                        scope.spawn(move || status::probe(&addr))
+                    });
+                    (id.as_str(), address.as_str(), *listed, probe)
+                })
+                .collect();
+
+            let list = list_job.and_then(|h| h.join().ok().flatten());
+            probe_jobs
+                .into_iter()
+                .filter_map(|(id, address, listed, probe)| {
+                    if !listed {
+                        let online = probe.and_then(|h| h.join().ok()).unwrap_or(false);
+                        return Some(StatusView { online, id: id.to_string(), players: None, max: None });
+                    }
+                    let online = list.as_ref()?.find(address);
+                    Some(StatusView {
+                        id: id.to_string(),
+                        online: online.is_some(),
+                        players: online.map(|o| o.players),
+                        max: online.map(|o| o.max),
+                    })
+                })
+                .collect()
+        })
     })
     .await
     .map_err(|error| AppError::new("status", error.to_string()))
@@ -693,6 +794,11 @@ async fn server_status(state: State<'_, AppState>) -> Result<Vec<StatusView>, Ap
 #[tauri::command]
 async fn map_embed_url() -> Result<Option<String>, AppError> {
     site_data(news::map_embed_url).await
+}
+
+#[tauri::command]
+async fn cosmetics_embed_url() -> Result<Option<String>, AppError> {
+    site_data(news::cosmetics_embed_url).await
 }
 
 #[tauri::command]
@@ -839,8 +945,22 @@ fn main() {
     let end = std::time::UNIX_EPOCH + std::time::Duration::from_millis(NEW_YEAR_END_MS);
     desktop::register(std::time::SystemTime::now() < end);
     let servers: Vec<ServerConfig> = serde_json::from_str(SERVERS).expect("servers.json собран вместе с лаунчером");
+    let changelog: Vec<ChangelogEntry> = serde_json::from_str(CHANGELOG).expect("changelog.json собран вместе с лаунчером");
     let settings_path = paths::settings_file();
+    let had_settings = settings_path.exists();
     let mut settings = Settings::load(&settings_path);
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let updated_from = if had_settings {
+        match settings.last_seen_version.as_deref() {
+            Some(prev) if prev == current_version => None,
+            Some(prev) => Some(prev.to_string()),
+            None => Some(String::new()),
+        }
+    } else {
+        settings.last_seen_version = Some(current_version);
+        let _ = settings.save(&settings_path);
+        None
+    };
     settings.selected_server = usable_server(&servers, &settings);
     let known = settings.game_path.as_deref().is_some_and(|dir| game::is_game_dir(Path::new(dir)));
     if !known {
@@ -852,9 +972,21 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(AppState { settings: Mutex::new(settings), servers, checking_update: AtomicBool::new(false), ready_update: Mutex::new(None), running: Mutex::new(None), version: Mutex::new(None), syncing_mods: AtomicBool::new(false) })
+        .manage(AppState {
+            settings: Mutex::new(settings),
+            servers,
+            changelog,
+            updated_from: Mutex::new(updated_from),
+            checking_update: AtomicBool::new(false),
+            ready_update: Mutex::new(None),
+            running: Mutex::new(None),
+            version: Mutex::new(None),
+            syncing_mods: AtomicBool::new(false),
+        })
         .invoke_handler(tauri::generate_handler![
             get_state,
+            get_changelog,
+            mark_changelog_seen,
             set_seasonal_icon,
             choose_game_folder,
             select_server,
@@ -862,6 +994,7 @@ fn main() {
             ping_servers,
             server_status,
             map_embed_url,
+            cosmetics_embed_url,
             open_map,
             check_update,
             install_update,
@@ -880,11 +1013,13 @@ fn main() {
             move_user_mod,
             remove_user_mod,
             sync_mods,
+            get_cached_site_data,
             fetch_news,
             fetch_article,
             fetch_wiki_index,
             fetch_wiki_page,
             fetch_rules,
+            fetch_server_mods,
             open_url,
             set_server_password,
             launch
@@ -902,6 +1037,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changelog_json_is_valid_and_non_empty() {
+        let entries: Vec<ChangelogEntry> = serde_json::from_str(CHANGELOG).unwrap();
+        assert!(!entries.is_empty());
+        assert!(entries.iter().all(|e| !e.version.is_empty() && !e.title.is_empty() && !e.items.is_empty()));
+    }
 
     fn servers() -> Vec<ServerConfig> {
         serde_json::from_str(SERVERS).unwrap()

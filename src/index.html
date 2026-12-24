@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8">
   <title>Alegacy</title>
+  <link rel="preconnect" href="https://alegacy.online" crossorigin>
+  <link rel="dns-prefetch" href="https://moddbcdn.vintagestory.at">
   <script src="season.js"></script>
   <link rel="stylesheet" href="fonts.css">
   <link rel="stylesheet" href="styles.css">
@@ -17,22 +19,63 @@
 
   <header class="titlebar" data-tauri-drag-region>
     <div class="brand" data-tauri-drag-region>
-      <span class="brand-name" data-tauri-drag-region>Alegacy Launcher <span class="brand-version" id="brand-version" data-tauri-drag-region></span></span>
+      <span class="brand-name" data-tauri-drag-region>Alegacy Launcher</span>
+      <button type="button" class="brand-version-btn" id="brand-version" data-target="changelog" title="История обновлений лаунчера"></button>
       <button class="update-btn" id="update-btn" hidden></button>
     </div>
 
     <nav class="nav" aria-label="Разделы">
       <button class="nav-link" data-target="home" aria-current="page">Главная</button>
       <button class="nav-link" data-target="news">Новости</button>
-      <button class="nav-link" data-target="wiki">Вики</button>
-      <button class="nav-link" id="open-map">Карта</button>
-      <button class="nav-link" data-target="rules">Правила</button>
-      <button class="nav-link" data-target="screenshots">Скриншоты</button>
       <button class="nav-link" data-target="mods">Моды</button>
-      <button class="nav-link" data-target="settings">Настройки</button>
+      <button class="nav-link" data-target="cosmetics">Косметика</button>
+      <div class="nav-dropdown" id="nav-world">
+        <button type="button" class="nav-link nav-dropdown-toggle" id="nav-world-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="nav-world-menu">
+          <span>Мир</span>
+          <svg class="nav-chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>
+        </button>
+        <div class="nav-menu" id="nav-world-menu" role="menu" hidden>
+          <button type="button" class="nav-menu-item" role="menuitem" data-target="wiki">
+            <span class="nav-menu-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            </span>
+            <span class="nav-menu-text">
+              <span class="nav-menu-title">Вики</span>
+              <span class="nav-menu-sub">Гайды, предметы, боссы и квесты</span>
+            </span>
+          </button>
+          <button type="button" class="nav-menu-item" role="menuitem" id="open-map" data-world-page="map">
+            <span class="nav-menu-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="16 8 14 14 8 16 10 10 16 8"/></svg>
+            </span>
+            <span class="nav-menu-text">
+              <span class="nav-menu-title">Карта</span>
+              <span class="nav-menu-sub">Интерактивная карта мира</span>
+            </span>
+          </button>
+          <button type="button" class="nav-menu-item" role="menuitem" data-target="rules">
+            <span class="nav-menu-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8.5 8 10 4.5-1.5 8-5 8-10V6l-8-3z"/></svg>
+            </span>
+            <span class="nav-menu-text">
+              <span class="nav-menu-title">Правила</span>
+              <span class="nav-menu-sub">Кодекс и порядки сервера</span>
+            </span>
+          </button>
+        </div>
+      </div>
     </nav>
 
     <div class="titlebar-right" data-tauri-drag-region>
+      <div class="titlebar-tools">
+        <button type="button" class="titlebar-icon-btn" data-target="screenshots" title="Скриншоты" aria-label="Скриншоты">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10.5" r="1.5"/><path d="m21 15-5-5L6 19"/></svg>
+        </button>
+        <button type="button" class="titlebar-icon-btn" data-target="settings" title="Настройки" aria-label="Настройки">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+      <span class="titlebar-sep" aria-hidden="true"></span>
       <div class="window-controls">
         <button class="wc" id="wc-min" aria-label="Свернуть"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button>
         <button class="wc" id="wc-max" aria-label="Развернуть"><svg viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7"/></svg></button>
@@ -42,6 +85,11 @@
   </header>
 
   <main class="pages">
+    <div class="page-loader" id="page-loader" role="status" aria-live="polite" hidden>
+      <span class="page-loader-spin" aria-hidden="true"></span>
+      <span class="page-loader-label" id="page-loader-label">Загрузка…</span>
+    </div>
+
     <!-- Главная -->
     <section class="page page-home" id="page-home" data-page="home">
       <div class="home-hero">
@@ -75,19 +123,7 @@
 
     <!-- Косметика -->
     <section class="page page-cosmetics" id="page-cosmetics" data-page="cosmetics" hidden>
-      <div class="shop-layout">
-        <div class="shop-main">
-          <div class="shop-head">
-            <h1 class="page-title">Косметика</h1>
-            <div class="shop-controls">
-              <div class="chips" id="shop-filters" role="toolbar" aria-label="Категории"></div>
-            </div>
-          </div>
-          <div class="shop-grid" id="shop-grid"></div>
-        </div>
-
-        <aside class="shop-detail" id="shop-detail" aria-live="polite"></aside>
-      </div>
+      <iframe class="cosmetics-frame" id="cosmetics-frame" title="Косметика" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
     </section>
 
     <!-- Настройки -->
@@ -166,6 +202,14 @@
 
           <div class="setting">
             <div class="setting-text">
+              <span class="setting-label">История обновлений</span>
+              <span class="setting-hint">Список изменений всех версий лаунчера.</span>
+            </div>
+            <button type="button" class="btn btn-ghost" data-target="changelog">Открыть</button>
+          </div>
+
+          <div class="setting">
+            <div class="setting-text">
               <span class="setting-label">Кеш игры и модов</span>
               <span class="setting-hint">Помогает, если игра сбоит или не загружается после обновления модов. Сами моды, настройки и миры не удаляются, следующий запуск будет дольше.</span>
             </div>
@@ -177,29 +221,90 @@
     </section>
 
     <!-- Вики -->
-    <section class="page page-news" id="page-wiki" data-page="wiki" hidden>
-      <div class="news-layout">
-        <div class="news-index">
-          <h1 class="page-title">Вики</h1>
-          <input class="input" id="wiki-search" type="search" placeholder="Поиск статьи" aria-label="Поиск статьи">
-          <nav class="wiki-tree" id="wiki-tree" aria-label="Статьи вики"></nav>
+    <section class="page page-wiki" id="page-wiki" data-page="wiki" hidden>
+      <!-- Главная вики: hero-баннер + поиск + сетка карточек разделов -->
+      <div class="wiki-home" id="wiki-home">
+        <div class="wiki-home-hero">
+          <img class="wiki-home-hero-bg" src="https://alegacy.online/uploads/wiki/cover-960.webp" alt="" decoding="async">
+          <div class="wiki-home-hero-content">
+            <h1 class="wiki-home-title">Вики сервера</h1>
+            <p class="wiki-home-sub">Бестиарий, квесты, крафты, предметы и механики Ashen Legacy</p>
+            <div class="wiki-home-search-wrap">
+              <input class="input wiki-home-search" id="wiki-home-search" type="search" placeholder="Поиск по статьям и разделам…" aria-label="Поиск по вики">
+            </div>
+          </div>
         </div>
-        <article class="news-article" id="wiki-article" tabindex="-1"></article>
+        <div class="wiki-home-results" id="wiki-home-results" hidden></div>
+        <div class="wiki-cat-grid" id="wiki-cat-grid"></div>
+      </div>
+
+      <!-- Чтение статьи: широкий баннер + 3-колоночная сетка -->
+      <div class="wiki-reader" id="wiki-reader" hidden>
+        <div class="wiki-hero" id="wiki-hero"></div>
+        <div class="wiki-reader-grid" id="wiki-reader-grid">
+          <aside class="wiki-sidebar">
+            <div class="wiki-sidebar-head">
+              <span class="wiki-sidebar-label">Вики</span>
+              <button class="wiki-back-btn" id="wiki-home-btn" type="button">← Все разделы</button>
+            </div>
+            <div class="wiki-search-box">
+              <input class="input" id="wiki-search" type="search" placeholder="Найти страницу…" aria-label="Поиск статьи">
+              <kbd class="wiki-search-kbd" aria-hidden="true">/</kbd>
+            </div>
+            <nav class="wiki-tree" id="wiki-tree" aria-label="Статьи вики"></nav>
+          </aside>
+
+          <article class="wiki-article-card" id="wiki-article" tabindex="-1"></article>
+
+          <aside class="wiki-toc-rail" id="wiki-toc-rail" hidden>
+            <div class="wiki-toc-card">
+              <div class="wiki-toc-title">Содержание</div>
+              <nav class="wiki-toc-list" id="wiki-toc-list" aria-label="Содержание статьи"></nav>
+            </div>
+          </aside>
+        </div>
       </div>
     </section>
 
-    <!-- Правила -->
+    <!-- Карта -->
     <section class="page page-map" data-page="map" hidden>
       <iframe class="map-frame" id="map-frame" title="Карта мира" sandbox="allow-scripts allow-same-origin"></iframe>
+      <div class="map-notice-backdrop" id="map-notice" role="dialog" aria-modal="true" aria-labelledby="map-notice-title" hidden>
+        <div class="map-notice-card">
+          <button type="button" class="map-notice-close" id="map-notice-close" aria-label="Закрыть">×</button>
+          <div class="map-notice-icon" aria-hidden="true">!</div>
+          <h2 class="map-notice-title" id="map-notice-title">Карта временно не обновляется</h2>
+          <p class="map-notice-text">Сейчас здесь отображается старая версия мира — обновление карты временно приостановлено до исправления технических проблем.</p>
+          <div class="map-notice-actions">
+            <button type="button" class="btn btn-primary map-notice-ok" id="map-notice-ok">Понятно</button>
+          </div>
+        </div>
+      </div>
     </section>
 
-    <section class="page page-news" id="page-rules" data-page="rules" hidden>
-      <div class="news-layout">
-        <div class="news-index">
-          <h1 class="page-title">Правила</h1>
-          <ul class="news-list" id="rules-list"></ul>
+    <section class="page page-rules" id="page-rules" data-page="rules" hidden>
+      <div class="rules-scroll" id="rules-scroll">
+        <header class="rules-hero" id="rules-hero">
+          <img class="rules-hero-bg" id="rules-hero-bg" src="https://alegacy.online/uploads/rules/cover-960.webp" alt="" decoding="async">
+          <div class="rules-hero-inner">
+            <div class="rules-hero-kicker">Ashen Legacy</div>
+            <h1 class="rules-hero-title">Правила</h1>
+            <div class="rules-hero-meta" id="rules-hero-meta"></div>
+          </div>
+        </header>
+
+        <div class="rules-layout">
+          <aside class="rules-sidebar">
+            <div class="rules-sidebar-label">Правила</div>
+            <div class="wiki-search-box">
+              <input class="input" id="rules-search" type="search" placeholder="Поиск по правилам…" aria-label="Поиск по правилам">
+              <kbd class="wiki-search-kbd" aria-hidden="true">/</kbd>
+            </div>
+            <ul class="rules-nav" id="rules-list" role="tablist" aria-label="Разделы правил"></ul>
+          </aside>
+
+          <article class="rules-card" id="rules-article" tabindex="-1"></article>
         </div>
-        <article class="news-article" id="rules-article" tabindex="-1"></article>
       </div>
     </section>
 
@@ -214,21 +319,81 @@
     </section>
 
     <section class="page page-mods" id="page-mods" data-page="mods" hidden>
-      <div class="settings-wrap">
-        <div class="page-head">
-          <h1 class="page-title">Мои моды</h1>
-          <div class="page-head-actions">
-            <button class="btn btn-ghost" id="mods-catalog">Каталог модов</button>
-            <button class="btn btn-primary" id="mods-add">Добавить мод</button>
+      <div class="mods-scroll" id="mods-scroll">
+        <header class="mods-hero">
+          <img class="mods-hero-bg" src="https://alegacy.online/uploads/mods/cover.webp" alt="" decoding="async">
+          <div class="mods-hero-inner">
+            <div class="mods-hero-kicker">Ashen Legacy</div>
+            <h1 class="mods-hero-title">Моды</h1>
+            <div class="mods-hero-meta" id="mods-hero-meta"></div>
           </div>
+          <div class="mods-tabs" role="tablist" aria-label="Разделы модов">
+            <button type="button" class="mods-tab-btn" role="tab" id="mods-tab-addons" data-mods-tab="addons" aria-selected="true">
+              <span>Дополнения</span>
+              <span class="mods-tab-badge" id="mods-tab-addons-count">0</span>
+            </button>
+            <button type="button" class="mods-tab-btn" role="tab" id="mods-tab-mine" data-mods-tab="mine" aria-selected="false">
+              <span>Мои моды</span>
+              <span class="mods-tab-badge" id="mods-tab-mine-count">0</span>
+            </button>
+            <button type="button" class="mods-tab-btn" role="tab" id="mods-tab-server" data-mods-tab="server" aria-selected="false">
+              <span>Сборка сервера</span>
+              <span class="mods-tab-badge" id="mods-tab-server-count">…</span>
+            </button>
+          </div>
+        </header>
+
+        <div class="mods-pane" id="mods-pane-addons" role="tabpanel" aria-labelledby="mods-tab-addons">
+          <div class="addons-cats" id="addons-cats" hidden></div>
+          <div class="addons-grid" id="optional-mods"></div>
         </div>
-        <p class="mods-hint">Здесь только ваши клиентские моды, обновление сборки сервера их не трогает. Сервер может запретить отдельные моды, тогда игра отключит их при входе.</p>
-        <p class="news-note" id="mods-empty" hidden>Своих модов пока нет.</p>
-        <div class="settings-group" id="mods-list" hidden></div>
-        <section class="settings-group">
-          <h2>Необязательные моды</h2>
-          <div id="optional-mods"></div>
-        </section>
+
+        <div class="mods-pane" id="mods-pane-mine" role="tabpanel" aria-labelledby="mods-tab-mine" hidden>
+          <section class="mods-panel mods-panel-user">
+            <header class="mods-panel-head">
+              <div>
+                <h2 class="mods-panel-title">Установленные моды</h2>
+                <p class="mods-panel-sub">Ваши клиентские моды — обновление сборки сервера их не трогает; запрещённые игра отключит при входе.</p>
+              </div>
+              <div class="page-head-actions">
+                <button type="button" class="btn btn-ghost" id="mods-catalog">ModDB ↗</button>
+                <button type="button" class="btn btn-primary" id="mods-add">Добавить мод</button>
+              </div>
+            </header>
+            <div class="mods-empty-state" id="mods-empty" hidden>
+              <p>Своих модов пока нет</p>
+              <span>Добавьте клиентский <code>.zip</code> с ModDB или установите готовые моды во вкладке «Дополнения».</span>
+            </div>
+            <div class="mods-user-list" id="mods-list" hidden></div>
+          </section>
+        </div>
+
+        <div class="mods-pane" id="mods-pane-server" role="tabpanel" aria-labelledby="mods-tab-server" hidden>
+          <div class="server-mods-toolbar">
+            <div class="wiki-search-box server-mods-search-box">
+              <input class="input" id="server-mods-search" type="search" placeholder="Поиск по модам, описанию и тегам…" aria-label="Поиск по модам сервера">
+              <kbd class="wiki-search-kbd" aria-hidden="true">/</kbd>
+            </div>
+            <div class="server-mods-cats" id="server-mods-cats" role="tablist" aria-label="Категории модов"></div>
+          </div>
+          <p class="news-note" id="server-mods-offline" hidden>Показан сохранённый список — нет связи с сайтом.</p>
+          <div class="server-mods-content" id="server-mods-grid"></div>
+        </div>
+      </div>
+    </section>
+    <section class="page page-changelog" id="page-changelog" data-page="changelog" hidden>
+      <div class="changelog-wrap">
+        <header class="changelog-head">
+          <div>
+            <div class="changelog-kicker">Alegacy Launcher</div>
+            <h1 class="changelog-title">История обновлений</h1>
+          </div>
+          <div class="changelog-head-actions">
+            <span class="changelog-current-pill" id="changelog-current-pill"></span>
+            <button type="button" class="btn btn-ghost" id="changelog-preview-btn">Что нового</button>
+          </div>
+        </header>
+        <div class="changelog-list" id="changelog-list"></div>
       </div>
     </section>
   </main>
@@ -260,7 +425,7 @@
 
   <!-- Подтверждение -->
   <dialog class="modal" id="confirm-modal" aria-labelledby="confirm-title">
-    <form method="dialog" class="modal-body">
+    <form method="dialog" class="modal-body" tabindex="-1">
       <h2 id="confirm-title"></h2>
       <p class="modal-text" id="confirm-text"></p>
       <div class="modal-actions">
@@ -283,9 +448,54 @@
     </div>
   </dialog>
 
+  <!-- Детали мода -->
+  <dialog class="modal mod-detail-modal" id="mod-detail-modal" aria-labelledby="mod-detail-title">
+    <div class="mod-detail-body" tabindex="-1">
+      <button type="button" class="map-notice-close mod-detail-close" id="mod-detail-close" aria-label="Закрыть">×</button>
+      <div class="mod-detail-head">
+        <div class="mod-detail-art" id="mod-detail-art"></div>
+        <div class="mod-detail-meta">
+          <h2 class="mod-detail-title" id="mod-detail-title"></h2>
+          <div class="mod-detail-stats" id="mod-detail-stats"></div>
+        </div>
+      </div>
+      <p class="mod-detail-desc" id="mod-detail-desc"></p>
+      <ol class="mod-detail-steps" id="mod-detail-steps" hidden></ol>
+      <div class="mod-detail-tags" id="mod-detail-tags"></div>
+      <div class="modal-actions mod-detail-actions">
+        <button type="button" class="btn btn-ghost mod-detail-left-btn" id="mod-detail-logs" hidden>Папка логов</button>
+        <button type="button" class="btn btn-ghost" id="mod-detail-dismiss">Закрыть</button>
+        <button type="button" class="btn btn-primary" id="mod-detail-install" hidden>Установить</button>
+        <a class="btn btn-primary" id="mod-detail-link" href="#" hidden>Открыть на ModDB ↗</a>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Окно «Что нового» после обновления лаунчера -->
+  <dialog class="modal whats-new-modal" id="whats-new-modal" aria-labelledby="whats-new-title">
+    <div class="whats-new-body" tabindex="-1">
+      <button type="button" class="whats-new-close" id="whats-new-close" aria-label="Закрыть">×</button>
+      <header class="whats-new-hero" id="whats-new-hero">
+        <img class="whats-new-hero-bg" id="whats-new-hero-bg" src="" alt="" decoding="async">
+        <div class="whats-new-hero-inner">
+          <div class="whats-new-hero-top">
+            <span class="whats-new-badge" id="whats-new-badge"></span>
+            <span class="whats-new-date" id="whats-new-date"></span>
+          </div>
+          <h2 class="whats-new-title" id="whats-new-title">Лаунчер обновлён</h2>
+          <p class="whats-new-sub" id="whats-new-sub"></p>
+        </div>
+      </header>
+      <div class="whats-new-scroll" id="whats-new-content"></div>
+      <footer class="whats-new-foot">
+        <button type="button" class="btn btn-ghost" id="whats-new-history">Вся история</button>
+        <button type="button" class="btn btn-primary whats-new-ok" id="whats-new-ok">Отлично</button>
+      </footer>
+    </div>
+  </dialog>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="data.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

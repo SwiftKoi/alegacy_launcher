@@ -4,10 +4,12 @@
 use serde::Serialize;
 use serde_json::Value;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::UNIX_EPOCH,
 };
 
 use crate::mods::is_safe_name;
@@ -83,26 +85,49 @@ fn zip_files(dir: &Path) -> Vec<String> {
     names
 }
 
+fn cached_mod_id(path: &Path) -> Option<String> {
+    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, u64, u128), Option<String>>>> = OnceLock::new();
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    let key = (path.to_path_buf(), meta.len(), mtime);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache.lock().unwrap().get(&key) {
+        return hit.clone();
+    }
+    let id = read_info(path).ok().map(|info| info.mod_id.to_lowercase());
+    cache.lock().unwrap().insert(key, id.clone());
+    id
+}
+
 /// `builds` это пары «сервер и папка его сборки»: по ним видно, не дублирует ли мод игрока мод сервера.
 pub fn list(root: &Path, scopes: &[String], builds: &[(String, PathBuf)]) -> Vec<UserMod> {
+    let mut user_files = Vec::new();
+    for scope in scopes {
+        for file in zip_files(&root.join(scope)) {
+            user_files.push((scope.clone(), file));
+        }
+    }
+    // Когда своих модов нет, не открываем сотни ZIP-архивов серверных сборок впустую.
+    if user_files.is_empty() {
+        return Vec::new();
+    }
+
     let server_ids: Vec<(&str, HashSet<String>)> = builds
         .iter()
         .map(|(server, dir)| {
-            let ids = zip_files(dir).iter().filter_map(|name| read_info(&dir.join(name)).ok()).map(|info| info.mod_id.to_lowercase()).collect();
+            let ids = zip_files(dir).iter().filter_map(|name| cached_mod_id(&dir.join(name))).collect();
             (server.as_str(), ids)
         })
         .collect();
 
-    let mut mods = Vec::new();
-    for scope in scopes {
-        for file in zip_files(&root.join(scope)) {
-            let info = read_info(&root.join(scope).join(&file)).ok();
-            let in_server_build = info.as_ref().is_some_and(|info| {
-                let id = info.mod_id.to_lowercase();
-                server_ids.iter().any(|(server, ids)| (scope == ALL || scope == server) && ids.contains(&id))
-            });
-            mods.push(UserMod { file, scope: scope.clone(), info, in_server_build });
-        }
+    let mut mods = Vec::with_capacity(user_files.len());
+    for (scope, file) in user_files {
+        let info = read_info(&root.join(&scope).join(&file)).ok();
+        let in_server_build = info.as_ref().is_some_and(|info| {
+            let id = info.mod_id.to_lowercase();
+            server_ids.iter().any(|(server, ids)| (scope == ALL || scope == *server) && ids.contains(&id))
+        });
+        mods.push(UserMod { file, scope, info, in_server_build });
     }
     mods
 }

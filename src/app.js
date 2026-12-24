@@ -7,7 +7,6 @@ const appWindow = window.__TAURI__.window.getCurrentWindow();
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
-const COSMETICS_DIR = 'assets/cosmetics';
 const LOCK_SVG = '<svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2.5" y="5.5" width="7" height="5" rx="1"/><path d="M4 5.5V4a2 2 0 0 1 4 0v1.5"/></svg>';
 
 const dateFmt = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' });
@@ -38,26 +37,126 @@ async function call(command, args) {
   }
 }
 
+/* ---------- Отложенный индикатор загрузки (без мигания) ---------- */
+
+const LOAD_SHOW_DELAY = 280;
+const LOAD_MIN_DWELL = 220;
+const pageLoads = new Map();
+let pageLoadSeq = 0;
+let pageLoaderShownAt = 0;
+let pageLoaderHideTimer = null;
+
+function syncPageLoader() {
+  const el = $('#page-loader');
+  if (!el) return;
+  const page = document.body.dataset.page;
+  let active = null;
+  for (const item of pageLoads.values()) {
+    if (item.page === page && item.ready) active = item;
+  }
+  if (active) {
+    clearTimeout(pageLoaderHideTimer);
+    pageLoaderHideTimer = null;
+    $('#page-loader-label').textContent = active.label;
+    if (el.hidden) {
+      el.hidden = false;
+      pageLoaderShownAt = performance.now();
+      requestAnimationFrame(() => el.classList.add('is-visible'));
+    } else {
+      el.classList.add('is-visible');
+    }
+    return;
+  }
+  if (el.hidden) return;
+  const elapsed = performance.now() - pageLoaderShownAt;
+  const wait = Math.max(0, LOAD_MIN_DWELL - elapsed);
+  clearTimeout(pageLoaderHideTimer);
+  pageLoaderHideTimer = setTimeout(() => {
+    el.classList.remove('is-visible');
+    setTimeout(() => {
+      if (!el.classList.contains('is-visible')) el.hidden = true;
+    }, 180);
+  }, wait);
+}
+
+function beginPageLoad(page, label = 'Загрузка…') {
+  const id = ++pageLoadSeq;
+  const entry = { page, label, ready: false, timer: null };
+  entry.timer = setTimeout(() => {
+    entry.ready = true;
+    syncPageLoader();
+  }, LOAD_SHOW_DELAY);
+  pageLoads.set(id, entry);
+
+  let finished = false;
+  return () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(entry.timer);
+    pageLoads.delete(id);
+    syncPageLoader();
+  };
+}
+
 /* ---------- Навигация ---------- */
 
+const WORLD_PAGES = new Set(['wiki', 'map', 'rules']);
+
+function closeWorldMenu() {
+  const menu = $('#nav-world-menu');
+  const btn = $('#nav-world-btn');
+  if (menu) menu.hidden = true;
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
 function showPage(name) {
+  closeWorldMenu();
   document.body.dataset.page = name;
   $$('.page').forEach((p) => { p.hidden = p.dataset.page !== name; });
-  $$('.nav-link').forEach((b) => {
+  $$('.nav-link[data-target], .titlebar-icon-btn[data-target], .brand-version-btn[data-target]').forEach((b) => {
     if (b.dataset.target === name) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   });
+  const worldBtn = $('#nav-world-btn');
+  if (worldBtn) {
+    if (WORLD_PAGES.has(name)) worldBtn.setAttribute('aria-current', 'page');
+    else worldBtn.removeAttribute('aria-current');
+  }
+  $$('.nav-menu-item').forEach((item) => {
+    const key = item.dataset.target || item.dataset.worldPage;
+    if (key === name) item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
+  });
+  syncPageLoader();
   if (name === 'news') renderArticle();
+  if (name === 'cosmetics') loadCosmeticsFrame();
   if (name === 'wiki') loadWiki();
   if (name === 'rules') loadRules();
   if (name === 'screenshots') refreshScreenshots();
-  if (name === 'mods') refreshUserMods();
+  if (name === 'changelog') renderChangelogPage();
+  if (name === 'mods') {
+    refreshUserMods();
+    loadServerModsCatalog();
+  }
   if (name === 'settings' && settingsTab === 'game') refreshGameSettings();
 }
 
+$('#nav-world-btn')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const menu = $('#nav-world-menu');
+  const open = menu.hidden;
+  menu.hidden = !open;
+  e.currentTarget.setAttribute('aria-expanded', String(open));
+});
+
 document.addEventListener('click', (e) => {
+  if (!e.target.closest('#nav-world')) closeWorldMenu();
   const target = e.target.closest('[data-target]');
   if (target) showPage(target.dataset.target);
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('#nav-world-menu')?.hidden) closeWorldMenu();
 });
 
 /* ---------- Окно ---------- */
@@ -71,7 +170,7 @@ $('#wc-close').addEventListener('click', () => appWindow.close());
 function spawnEmbers() {
   const host = $('.embers');
   const frag = document.createDocumentFragment();
-  for (let i = 0; i < 28; i++) {
+  for (let i = 0; i < 16; i++) {
     const s = document.createElement('span');
     s.className = 'ember';
     s.style.left = `${Math.random() * 100}%`;
@@ -109,6 +208,7 @@ function askAction({ title, text, ok, cancel = true, extra = '' }) {
   $('#confirm-extra').textContent = extra;
   dlg.returnValue = '';
   dlg.showModal();
+  dlg.querySelector('.modal-body')?.focus();
   return new Promise((resolve) => {
     dlg.addEventListener('close', () => resolve(dlg.returnValue), { once: true });
   });
@@ -169,9 +269,15 @@ function renderNewsList() {
     </li>`).join('');
 }
 
-/* Текст статьи приходит как HTML. В окно попадают только известные теги и проверенные ссылки. */
-const ARTICLE_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'UL', 'OL', 'LI', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'BLOCKQUOTE', 'CODE', 'PRE', 'BR', 'HR', 'A', 'IMG', 'DIV', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD']);
+/* Текст статьи приходит как HTML. В окно попадают только известные теги, безопасные вики-классы и проверенные ссылки. */
+const ARTICLE_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'UL', 'OL', 'LI', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'SPAN', 'BLOCKQUOTE', 'CODE', 'PRE', 'BR', 'HR', 'A', 'IMG', 'DIV', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD']);
 const ARTICLE_DROPPED = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'FORM', 'VIDEO', 'AUDIO']);
+const SAFE_WIKI_CLASS = /^(?:wiki-[a-z0-9-]+|craft-[a-z0-9-]+|dlg-[a-z0-9-]+|callout(?:-[a-z0-9-]+)?|attr-[a-z0-9-]+|quality-[a-z0-9-]+|item-meta-[a-z0-9-]+|table-scroll|fas|far|fa-[a-z0-9-]+)$/;
+
+function filterSafeClasses(classAttr) {
+  if (!classAttr) return '';
+  return classAttr.split(/\s+/).filter((c) => SAFE_WIKI_CLASS.test(c)).join(' ');
+}
 
 function articleImageUrl(src) {
   if (/^https?:\/\//i.test(src)) return src;
@@ -189,28 +295,38 @@ function articleLinkUrl(href) {
   return null;
 }
 
-function copyArticleNodes(from, to) {
+function copyArticleNodes(from, to, opts = {}) {
+  const keepWikiClasses = Boolean(opts.wiki);
   for (const node of from.childNodes) {
     if (node.nodeType === Node.TEXT_NODE) {
       to.append(node.textContent);
     } else if (node.nodeType === Node.ELEMENT_NODE && !ARTICLE_DROPPED.has(node.tagName)) {
       if (!ARTICLE_TAGS.has(node.tagName)) {
-        copyArticleNodes(node, to);
+        copyArticleNodes(node, to, opts);
         continue;
       }
       const copy = document.createElement(node.tagName);
+      if (keepWikiClasses) {
+        const safeCls = filterSafeClasses(node.getAttribute('class') || '');
+        if (safeCls) copy.className = safeCls;
+        const id = node.getAttribute('id');
+        if (id && /^[\p{L}\p{N}_-]+$/u.test(id)) copy.id = id;
+        const label = node.getAttribute('data-label');
+        if (label) copy.dataset.label = label;
+      }
       if (node.tagName === 'IMG') {
         const src = articleImageUrl(node.getAttribute('src') || '');
         if (!src) continue;
         copy.src = src;
         copy.alt = node.getAttribute('alt') || '';
         copy.loading = 'lazy';
+        copy.decoding = 'async';
       }
       if (node.tagName === 'A') {
         const href = articleLinkUrl(node.getAttribute('href') || '');
         if (href) copy.href = href;
       }
-      copyArticleNodes(node, copy);
+      copyArticleNodes(node, copy, opts);
       to.append(copy);
     }
   }
@@ -229,6 +345,7 @@ async function loadArticleBody(id) {
     fillArticleBody(cached);
     return;
   }
+  const done = beginPageLoad('news', 'Загрузка статьи…');
   try {
     const { contentHtml } = await invoke('fetch_article', { id: Number(id) });
     articleBodies.set(id, contentHtml);
@@ -236,6 +353,8 @@ async function loadArticleBody(id) {
   } catch {
     if (String(currentNewsId) !== String(id)) return;
     $('#article-body').innerHTML = `<p>${escapeHtml(findNews(id).excerpt)}…</p><p class="news-empty">Полный текст загрузить не удалось.</p>`;
+  } finally {
+    done();
   }
 }
 
@@ -250,7 +369,7 @@ function renderArticle() {
   el.innerHTML = `
     <div class="meta"><span>${newsDate(n)}</span><span class="tag">${escapeHtml(newsTag(n))}</span></div>
     <h2>${escapeHtml(n.title)}</h2>
-    <div class="article-body" id="article-body"><p class="news-empty">Загружаем статью…</p></div>
+    <div class="article-body" id="article-body"></div>
     <a class="btn btn-ghost article-site-link" href="${escapeHtml(SITE + n.url)}">Читать на сайте</a>`;
   el.scrollTop = 0;
   loadArticleBody(n.id);
@@ -320,70 +439,50 @@ $('#news-article').addEventListener('click', onArticleClick);
 $('#wiki-article').addEventListener('click', onArticleClick);
 $('#rules-article').addEventListener('click', onArticleClick);
 
-/* ---------- Косметика: пока только витрина, покупки появятся вместе с рунами ---------- */
+/* ---------- Косметика (живой 3D-каталог с сайта) ---------- */
 
-let shopFilter = 'all';
-let selectedCosmeticId = window.COSMETICS[0].id;
+let cosmeticsLoading = false;
 
-const stillSrc = (id) => `${COSMETICS_DIR}/posters/${id}.png`;
-const animSrc = (id) => `${COSMETICS_DIR}/${id}.gif`;
-
-function sortedCosmetics() {
-  const R = window.RARITIES;
-  return window.COSMETICS
-    .filter((c) => shopFilter === 'all' || c.category === shopFilter)
-    .sort((a, b) => R[b.rarity].order - R[a.rarity].order || a.name.localeCompare(b.name, 'ru'));
+function closeCosmeticsFrame() {
+  const frame = $('#cosmetics-frame');
+  if (!frame) return;
+  frame.removeAttribute('src');
+  frame.replaceWith(frame.cloneNode());
+  if (document.body.dataset.page === 'cosmetics') showPage('home');
 }
 
-function renderShopFilters() {
-  const cats = [['all', 'Все'], ...Object.entries(window.CATEGORIES)];
-  $('#shop-filters').innerHTML = cats.map(([key, label]) => `
-    <button class="chip" data-cat="${key}" aria-pressed="${key === shopFilter}">${label}</button>`).join('');
+async function loadCosmeticsFrame() {
+  const frame = $('#cosmetics-frame');
+  if (!frame || frame.src || cosmeticsLoading) return;
+  cosmeticsLoading = true;
+  const done = beginPageLoad('cosmetics', 'Загрузка косметики…');
+  let settled = false;
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    done();
+  };
+  try {
+    const url = await invoke('cosmetics_embed_url').catch(() => null);
+    if (!url) {
+      finish();
+      invoke('open_url', { url: `${SITE}/cosmetics` }).catch((error) => toast(error.message || String(error)));
+      showPage('home');
+      return;
+    }
+    frame.addEventListener('load', finish, { once: true });
+    setTimeout(finish, 12000);
+    frame.src = url;
+  } finally {
+    cosmeticsLoading = false;
+  }
 }
 
-function renderShopGrid() {
-  $('#shop-grid').innerHTML = sortedCosmetics().map((c) => `
-    <button class="card" data-cosmetic="${c.id}" data-rarity="${c.rarity}" aria-pressed="${c.id === selectedCosmeticId}">
-      <div class="card-art">
-        <img class="still" src="${stillSrc(c.id)}" alt="" loading="lazy">
-        <img class="anim" src="${animSrc(c.id)}" alt="" loading="lazy">
-      </div>
-      <span class="card-name">${escapeHtml(c.name)}</span>
-      <span class="card-foot">
-        <span class="card-rarity">${window.RARITIES[c.rarity].name}</span>
-      </span>
-    </button>`).join('');
-}
-
-function renderShopDetail() {
-  const c = window.COSMETICS.find((x) => x.id === selectedCosmeticId);
-  const el = $('#shop-detail');
-  el.dataset.rarity = c.rarity;
-  el.innerHTML = `
-    <div class="detail-stage"><img src="${animSrc(c.id)}" alt="${escapeHtml(c.name)}"></div>
-    <div class="detail-body">
-      <div class="detail-rarity">${window.RARITIES[c.rarity].name} спутник</div>
-      <h2>${escapeHtml(c.name)}</h2>
-      <p class="detail-text">${escapeHtml(c.text)}</p>
-      <p class="detail-cat">${window.CATEGORIES[c.category]}</p>
-      <button class="btn btn-ghost" disabled>Покупки скоро</button>
-    </div>`;
-}
-
-$('#shop-filters').addEventListener('click', (e) => {
-  const chip = e.target.closest('[data-cat]');
-  if (!chip) return;
-  shopFilter = chip.dataset.cat;
-  renderShopFilters();
-  renderShopGrid();
-});
-
-$('#shop-grid').addEventListener('click', (e) => {
-  const card = e.target.closest('[data-cosmetic]');
-  if (!card) return;
-  selectedCosmeticId = card.dataset.cosmetic;
-  $$('.card', $('#shop-grid')).forEach((c) => c.setAttribute('aria-pressed', c === card));
-  renderShopDetail();
+window.addEventListener('message', (e) => {
+  if (e.origin !== SITE) return;
+  if (e.data && e.data.type === 'alegacy-open-url' && typeof e.data.url === 'string') {
+    invoke('open_url', { url: e.data.url }).catch((error) => toast(error.message || String(error)));
+  }
 });
 
 /* ---------- Переключатель серверов ---------- */
@@ -586,6 +685,7 @@ async function launchGame() {
   try {
     apply(await invoke('launch'));
     closeMapFrame();
+    closeCosmeticsFrame();
   } catch (error) {
     if (error.code !== 'game_running') {
       toast(error.message || String(error));
@@ -811,11 +911,14 @@ function makeMissingThumbs() {
 }
 
 async function refreshScreenshots() {
+  const done = beginPageLoad('screenshots', 'Загрузка скриншотов…');
   try {
     screenshots = await invoke('list_screenshots');
     renderScreenshots();
   } catch (error) {
     toast(error.message || String(error));
+  } finally {
+    done();
   }
 }
 
@@ -857,26 +960,145 @@ $('#shot-delete').addEventListener('click', async () => {
   }
 });
 
-/* ---------- Свои моды ---------- */
+/* ---------- Свои моды и каталог сервера ---------- */
+
+let modsActiveTab = 'addons';
+let userModsCount = 0;
+let optionalModsList = [];
+let addonsCategory = 'all';
+let serverModsCatalog = null; // { groups: [...], total: number, byId: Map, offline: bool }
+let serverModsLoading = false;
+let serverModsCategory = 'all';
+
+function updateModsHeroMeta() {
+  const meta = $('#mods-hero-meta');
+  if (!meta) return;
+  const parts = [
+    `<span>${wikiSvg('fa-star')} ${pluralRu(optionalModsList.length, 'дополнение', 'дополнения', 'дополнений')}</span>`,
+    `<span>${wikiSvg('fa-cube')} ${pluralRu(userModsCount, 'свой мод', 'своих мода', 'своих модов')}</span>`,
+  ];
+  if (serverModsCatalog) {
+    parts.push(`<span>${wikiSvg('fa-layer-group')} ${pluralRu(serverModsCatalog.total, 'мод сервера', 'мода сервера', 'модов сервера')}</span>`);
+  }
+  meta.innerHTML = parts.join('');
+}
+
+function setModsTab(tab) {
+  modsActiveTab = tab === 'mine' || tab === 'server' ? tab : 'addons';
+  $$('[data-mods-tab]').forEach((btn) => {
+    btn.setAttribute('aria-selected', String(btn.dataset.modsTab === modsActiveTab));
+  });
+  $('#mods-pane-addons').hidden = modsActiveTab !== 'addons';
+  $('#mods-pane-mine').hidden = modsActiveTab !== 'mine';
+  $('#mods-pane-server').hidden = modsActiveTab !== 'server';
+  if (modsActiveTab === 'server') {
+    loadServerModsCatalog();
+    renderServerMods();
+  }
+  const scroller = $('#mods-scroll');
+  if (scroller) scroller.scrollTop = 0;
+}
 
 function renderOptionalMods(optional) {
-  $('#optional-mods').innerHTML = optional.map((item) => `
-    <div class="setting optional-mod">
-      <div class="setting-text">
-        <span class="setting-label">${escapeHtml(item.name)} ${escapeHtml(item.version)}</span>
-        <span class="setting-hint">${escapeHtml(item.description)}</span>
-        <ol class="optional-steps">${item.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join('')}</ol>
+  optionalModsList = optional;
+  const addonsCount = $('#mods-tab-addons-count');
+  if (addonsCount) addonsCount.textContent = String(optional.length);
+  updateModsHeroMeta();
+
+  const cats = [...new Set(optional.map((x) => x.category).filter(Boolean))];
+  const catsEl = $('#addons-cats');
+  if (catsEl) {
+    if (cats.length > 1) {
+      catsEl.hidden = false;
+      catsEl.innerHTML = [
+        `<button type="button" class="smod-cat-chip" data-addon-cat="all" aria-pressed="${addonsCategory === 'all'}">Все <span>${optional.length}</span></button>`,
+        ...cats.map((c) => {
+          const n = optional.filter((x) => x.category === c).length;
+          return `<button type="button" class="smod-cat-chip" data-addon-cat="${escapeHtml(c)}" aria-pressed="${addonsCategory === c}">${escapeHtml(c)} <span>${n}</span></button>`;
+        }),
+      ].join('');
+    } else {
+      addonsCategory = 'all';
+      catsEl.hidden = true;
+      catsEl.innerHTML = '';
+    }
+  }
+
+  const visible = addonsCategory === 'all' ? optional : optional.filter((x) => x.category === addonsCategory);
+  $('#optional-mods').innerHTML = visible.map((item) => `
+    <article class="smod-card addon-card${item.installed ? ' is-installed' : ''}" data-optional-info="${escapeHtml(item.id)}">
+      <div class="smod-card-head">
+        <span class="smod-art addon-art">${item.icon ? `<img src="${escapeHtml(item.icon)}" alt="" loading="lazy" decoding="async">` : wikiSvg('fa-star', 'wiki-svg wiki-svg-lg')}</span>
+        <div class="smod-card-titles">
+          <span class="smod-title">${escapeHtml(item.name)}</span>
+          <span class="smod-sub">v${escapeHtml(item.version)}</span>
+        </div>
       </div>
-      <div class="mod-actions">
-        <button class="btn btn-ghost" data-open-logs>Открыть папку логов</button>
-        <button class="btn btn-primary" data-install-optional="${escapeHtml(item.id)}"${item.installed && !item.updateAvailable ? ' disabled' : ''}>
+      <p class="smod-desc addon-desc">${escapeHtml(item.description)}</p>
+      <div class="addon-card-foot">
+        <button type="button" class="opt-link-btn" data-optional-info="${escapeHtml(item.id)}">Подробнее</button>
+        <button type="button" class="btn btn-sm ${item.installed && !item.updateAvailable ? 'btn-ghost' : 'btn-primary'}" data-install-optional="${escapeHtml(item.id)}"${item.installed && !item.updateAvailable ? ' disabled' : ''}>
           ${item.updateAvailable ? 'Обновить' : item.installed ? 'Установлен' : 'Установить'}
         </button>
       </div>
-    </div>`).join('');
+    </article>`).join('');
+}
+
+function openOptionalDetail(id) {
+  const item = optionalModsList.find((x) => x.id === id);
+  const modal = $('#mod-detail-modal');
+  if (!item || !modal) return;
+
+  const art = $('#mod-detail-art');
+  art.className = item.icon ? 'mod-detail-art' : 'mod-detail-art is-opt';
+  art.innerHTML = item.icon
+    ? `<img src="${escapeHtml(item.icon)}" alt="" decoding="async">`
+    : wikiSvg('fa-star', 'wiki-svg wiki-svg-lg');
+
+  $('#mod-detail-title').textContent = item.name;
+  $('#mod-detail-stats').textContent = `v${item.version} · Только клиент`;
+  $('#mod-detail-desc').textContent = item.description;
+
+  const stepsEl = $('#mod-detail-steps');
+  if (item.steps && item.steps.length) {
+    stepsEl.innerHTML = item.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join('');
+    stepsEl.hidden = false;
+  } else {
+    stepsEl.hidden = true;
+    stepsEl.innerHTML = '';
+  }
+
+  const tagsEl = $('#mod-detail-tags');
+  tagsEl.hidden = true;
+  tagsEl.innerHTML = '';
+
+  $('#mod-detail-logs').hidden = !item.showLogsButton;
+  const instBtn = $('#mod-detail-install');
+  if (instBtn) {
+    instBtn.hidden = false;
+    instBtn.dataset.installOptional = item.id;
+    instBtn.disabled = Boolean(item.installed && !item.updateAvailable);
+    instBtn.textContent = item.updateAvailable ? 'Обновить' : item.installed ? 'Установлен' : 'Установить';
+  }
+  const link = $('#mod-detail-link');
+  if (link) {
+    if (item.url) {
+      link.href = item.url;
+      link.className = 'btn btn-ghost mod-detail-left-btn';
+      link.hidden = false;
+    } else {
+      link.hidden = true;
+    }
+  }
+
+  modal.showModal();
+  modal.querySelector('.mod-detail-body')?.focus();
 }
 
 function renderUserMods({ mods, scopes, optional }) {
+  userModsCount = mods.length;
+  const mineCount = $('#mods-tab-mine-count');
+  if (mineCount) mineCount.textContent = String(mods.length);
   renderOptionalMods(optional);
   $('#mods-empty').hidden = mods.length > 0;
   const list = $('#mods-list');
@@ -884,7 +1106,11 @@ function renderUserMods({ mods, scopes, optional }) {
   list.innerHTML = mods.map((mod) => {
     const name = mod.info ? mod.info.name : mod.file;
     const details = mod.info ? [mod.info.version, mod.file].filter(Boolean).join(' · ') : 'Не удалось прочитать описание мода';
-    const options = scopes.map(([id, label]) => `<option value="${escapeHtml(id)}"${id === mod.scope ? ' selected' : ''}>${escapeHtml(label)}</option>`).join('');
+    const currentLabel = scopes.find(([id]) => id === mod.scope)?.[1] || mod.scope;
+    const options = scopes.map(([id, label]) => `
+      <button type="button" class="scope-option" role="option" data-mod-scope-opt="${escapeHtml(id)}" aria-selected="${id === mod.scope}">
+        ${escapeHtml(label)}
+      </button>`).join('');
     return `
       <div class="setting">
         <div class="setting-text">
@@ -893,8 +1119,14 @@ function renderUserMods({ mods, scopes, optional }) {
           ${mod.inServerBuild ? '<span class="setting-hint mod-warning">Этот мод уже есть в сборке сервера, там игра возьмёт версию сервера.</span>' : ''}
         </div>
         <div class="mod-actions" data-mod-file="${escapeHtml(mod.file)}" data-mod-scope="${escapeHtml(mod.scope)}">
-          <select class="input game-select" data-mod-move aria-label="Где подключать">${options}</select>
-          <button class="btn btn-danger" data-mod-remove>Удалить</button>
+          <div class="scope-dropdown" data-scope-dropdown>
+            <button type="button" class="scope-toggle" data-scope-toggle aria-haspopup="listbox" aria-expanded="false" aria-label="Где подключать">
+              <span>${escapeHtml(currentLabel)}</span>
+              <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>
+            </button>
+            <div class="scope-menu" role="listbox" hidden>${options}</div>
+          </div>
+          <button type="button" class="btn btn-danger" data-mod-remove>Удалить</button>
         </div>
       </div>`;
   }).join('');
@@ -910,16 +1142,300 @@ async function userModsAction(command, args) {
 }
 
 function refreshUserMods() {
-  return userModsAction('list_user_mods');
+  const done = beginPageLoad('mods', 'Загрузка модов…');
+  return userModsAction('list_user_mods').finally(done);
 }
+
+function parseServerModsDataObject(html) {
+  const marker = 'window.VSMODS_DATA = ';
+  const start = html.indexOf(marker);
+  if (start === -1) return {};
+  const end = html.indexOf('window.VSMODS_LANGUAGE', start);
+  if (end === -1) return {};
+  const raw = html.slice(start + marker.length, end).trim().replace(/;$/, '');
+  const jsonText = raw
+    .replace(/^(\s+)([a-z_]+):/gm, '$1"$2":')
+    .replace(/\\'/g, "'");
+  try {
+    return JSON.parse(jsonText);
+  } catch {
+    return {};
+  }
+}
+
+function formatModSide(side) {
+  const s = (side || '').toLowerCase();
+  if (s === 'both') return 'Клиент и сервер';
+  if (s === 'server') return 'Только сервер';
+  if (s === 'client') return 'Только клиент';
+  return side || '';
+}
+
+function normalizeModImage(src) {
+  if (!src) return '';
+  if (src.startsWith('https://') || src.startsWith('http://')) return src;
+  if (src.startsWith('/')) return `${SITE}${src}`;
+  return '';
+}
+
+function parseServerModsHtml(html, offline) {
+  const dataById = parseServerModsDataObject(html);
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const groups = [];
+  const byId = new Map();
+  let total = 0;
+
+  for (const sec of doc.querySelectorAll('.vsm-group')) {
+    const title = (sec.dataset.title || sec.querySelector('h3 span')?.textContent || '').trim();
+    if (!title) continue;
+    const isOwn = sec.classList.contains('is-own');
+    const mods = [];
+    for (const slot of sec.querySelectorAll('.vsm-slot[data-id]')) {
+      const id = slot.dataset.id;
+      const meta = dataById[id] || {};
+      const imgEl = slot.querySelector('img');
+      const padded = Boolean(slot.querySelector('.vsm-slot-art.is-pad'));
+      const modTitle = (meta.title || slot.querySelector('.vsm-slot-name')?.textContent || '').trim();
+      if (!modTitle) continue;
+      const mod = {
+        id,
+        title: modTitle,
+        description: (meta.description || '').trim(),
+        image: normalizeModImage(meta.image || imgEl?.getAttribute('src') || ''),
+        padded,
+        tags: Array.isArray(meta.tags) ? meta.tags.filter(Boolean) : [],
+        side: formatModSide(meta.side),
+        version: (meta.latest_version || '').trim(),
+        downloads: Number(meta.downloads) || 0,
+        url: typeof meta.url === 'string' && meta.url.startsWith('https://') ? meta.url : '',
+        categoryTitle: title,
+        isOwn,
+      };
+      mods.push(mod);
+      byId.set(id, mod);
+      total++;
+    }
+    if (mods.length) groups.push({ id: `cat-${groups.length}`, title, isOwn, mods });
+  }
+
+  return groups.length ? { groups, total, byId, offline } : null;
+}
+
+async function loadServerModsCatalog(forceRefresh = false) {
+  if ((serverModsCatalog && !forceRefresh) || serverModsLoading) return;
+  serverModsLoading = true;
+  const done = !serverModsCatalog ? beginPageLoad('mods', 'Загрузка каталога модов…') : () => {};
+  if (!serverModsCatalog && modsActiveTab === 'server') renderServerMods();
+  try {
+    const res = await invoke('fetch_server_mods');
+    const parsed = parseServerModsHtml(res.html, Boolean(res.offline));
+    if (parsed) {
+      serverModsCatalog = parsed;
+      const badge = $('#mods-tab-server-count');
+      if (badge) badge.textContent = String(serverModsCatalog.total);
+      updateModsHeroMeta();
+    }
+  } catch {
+    if (!serverModsCatalog) {
+      const badge = $('#mods-tab-server-count');
+      if (badge) badge.textContent = '—';
+    }
+  } finally {
+    serverModsLoading = false;
+    done();
+    if (modsActiveTab === 'server') renderServerMods();
+  }
+}
+
+function renderServerModCard(mod) {
+  const initial = (mod.title[0] || '?').toUpperCase();
+  return `
+    <button type="button" class="smod-card${mod.isOwn ? ' is-own' : ''}" data-smod-id="${escapeHtml(mod.id)}">
+      <div class="smod-card-head">
+        <span class="smod-art${mod.padded ? ' is-pad' : ''}">
+          ${mod.image ? `<img src="${escapeHtml(mod.image)}" alt="" loading="lazy" decoding="async">` : `<span class="smod-monogram" aria-hidden="true">${escapeHtml(initial)}</span>`}
+        </span>
+        <div class="smod-card-titles">
+          ${mod.isOwn ? '<span class="smod-own-badge">ALEGACY</span>' : ''}
+          <span class="smod-title">${escapeHtml(mod.title)}</span>
+          <span class="smod-sub">${escapeHtml([mod.side, mod.version ? `v${mod.version}` : ''].filter(Boolean).join(' · ') || mod.categoryTitle)}</span>
+        </div>
+      </div>
+      ${mod.description ? `<p class="smod-desc">${escapeHtml(mod.description)}</p>` : ''}
+      ${mod.tags.length ? `<div class="smod-tags">${mod.tags.slice(0, 3).map((t) => `<span class="smod-tag">${escapeHtml(t)}</span>`).join('')}</div>` : ''}
+    </button>`;
+}
+
+function renderServerMods() {
+  const catsEl = $('#server-mods-cats');
+  const gridEl = $('#server-mods-grid');
+  const offlineEl = $('#server-mods-offline');
+  if (!gridEl) return;
+
+  if (!serverModsCatalog) {
+    if (catsEl) catsEl.innerHTML = '';
+    if (offlineEl) offlineEl.hidden = true;
+    gridEl.innerHTML = serverModsLoading
+      ? '<p class="news-empty">Загружаем каталог модов сервера…</p>'
+      : `<div class="mods-empty-card"><p>Каталог модов сервера сейчас недоступен.</p><button type="button" class="btn btn-ghost" id="server-mods-retry">Повторить</button></div>`;
+    return;
+  }
+
+  if (offlineEl) offlineEl.hidden = !serverModsCatalog.offline;
+
+  const { groups, total } = serverModsCatalog;
+  if (catsEl) {
+    const chips = [
+      `<button type="button" class="smod-cat-chip" data-smod-cat="all" aria-pressed="${serverModsCategory === 'all'}">Все <span>${total}</span></button>`,
+      ...groups.map((g) => `<button type="button" class="smod-cat-chip${g.isOwn ? ' is-own' : ''}" data-smod-cat="${escapeHtml(g.id)}" aria-pressed="${serverModsCategory === g.id}">${escapeHtml(g.title)} <span>${g.mods.length}</span></button>`),
+    ];
+    catsEl.innerHTML = chips.join('');
+  }
+
+  const rawQuery = ($('#server-mods-search')?.value || '').trim();
+  const q = normSearch(rawQuery);
+
+  const visibleGroups = [];
+  let shownCount = 0;
+  for (const g of groups) {
+    if (serverModsCategory !== 'all' && g.id !== serverModsCategory) continue;
+    const matched = q
+      ? g.mods.filter((m) => normSearch(`${m.title} ${m.description} ${m.tags.join(' ')} ${g.title}`).includes(q))
+      : g.mods;
+    if (matched.length) {
+      visibleGroups.push({ ...g, mods: matched });
+      shownCount += matched.length;
+    }
+  }
+
+  if (!visibleGroups.length) {
+    gridEl.innerHTML = `<div class="mods-empty-card"><p>По запросу «${escapeHtml(rawQuery)}» ничего не найдено.</p></div>`;
+    return;
+  }
+
+  const summary = q
+    ? `<div class="smod-search-summary">Найдено ${pluralRu(shownCount, 'мод', 'мода', 'модов')} по запросу «${escapeHtml(rawQuery)}»</div>`
+    : '';
+
+  gridEl.innerHTML = summary + visibleGroups.map((g) => `
+    <section class="smod-group${g.isOwn ? ' is-own' : ''}">
+      <header class="smod-group-head">
+        <h3>${escapeHtml(g.title)}</h3>
+        <span class="smod-group-count">${g.mods.length}</span>
+      </header>
+      <div class="smod-grid">${g.mods.map(renderServerModCard).join('')}</div>
+    </section>`).join('');
+}
+
+function openModDetail(id) {
+  const mod = serverModsCatalog?.byId.get(id);
+  const modal = $('#mod-detail-modal');
+  if (!mod || !modal) return;
+
+  const art = $('#mod-detail-art');
+  art.className = `mod-detail-art${mod.padded ? ' is-pad' : ''}`;
+  const initial = (mod.title[0] || '?').toUpperCase();
+  art.innerHTML = mod.image
+    ? `<img src="${escapeHtml(mod.image)}" alt="">`
+    : `<span class="smod-monogram" aria-hidden="true">${escapeHtml(initial)}</span>`;
+
+  $('#mod-detail-title').textContent = mod.title;
+
+  const stats = [mod.categoryTitle];
+  if (mod.side) stats.push(mod.side);
+  if (mod.version) stats.push(`v${mod.version}`);
+  if (mod.downloads > 0) stats.push(`${mod.downloads.toLocaleString('ru-RU')} скачиваний`);
+  $('#mod-detail-stats').textContent = stats.filter(Boolean).join(' · ');
+
+  $('#mod-detail-desc').textContent = mod.description || 'Описание отсутствует.';
+
+  const stepsEl = $('#mod-detail-steps');
+  if (stepsEl) {
+    stepsEl.hidden = true;
+    stepsEl.innerHTML = '';
+  }
+  const logsBtn = $('#mod-detail-logs');
+  if (logsBtn) logsBtn.hidden = true;
+  const instBtn = $('#mod-detail-install');
+  if (instBtn) instBtn.hidden = true;
+
+  const tagsEl = $('#mod-detail-tags');
+  tagsEl.innerHTML = mod.tags.map((t) => `<span class="smod-tag">${escapeHtml(t)}</span>`).join('');
+  tagsEl.hidden = mod.tags.length === 0;
+
+  const link = $('#mod-detail-link');
+  if (mod.url) {
+    link.href = mod.url;
+    link.className = 'btn btn-primary';
+    link.hidden = false;
+  } else {
+    link.hidden = true;
+  }
+
+  modal.showModal();
+  modal.querySelector('.mod-detail-body')?.focus();
+}
+
+$('#page-mods').addEventListener('click', (e) => {
+  const tab = e.target.closest('[data-mods-tab]');
+  if (tab) {
+    setModsTab(tab.dataset.modsTab);
+    return;
+  }
+  const addonCat = e.target.closest('[data-addon-cat]');
+  if (addonCat) {
+    addonsCategory = addonCat.dataset.addonCat;
+    renderOptionalMods(optionalModsList);
+    return;
+  }
+  const catChip = e.target.closest('[data-smod-cat]');
+  if (catChip) {
+    serverModsCategory = catChip.dataset.smodCat;
+    renderServerMods();
+    return;
+  }
+  const card = e.target.closest('[data-smod-id]');
+  if (card) {
+    openModDetail(card.dataset.smodId);
+    return;
+  }
+  if (e.target.closest('#server-mods-retry')) {
+    serverModsCatalog = null;
+    loadServerModsCatalog();
+  }
+});
+
+$('#server-mods-search')?.addEventListener('input', renderServerMods);
+$('#mod-detail-close')?.addEventListener('click', () => $('#mod-detail-modal').close());
+$('#mod-detail-dismiss')?.addEventListener('click', () => $('#mod-detail-modal').close());
+$('#mod-detail-logs')?.addEventListener('click', () => {
+  invoke('open_logs_folder').catch((error) => toast(error.message || String(error)));
+});
+$('#mod-detail-install')?.addEventListener('click', async (e) => {
+  const id = e.currentTarget.dataset.installOptional;
+  if (!id) return;
+  await userModsAction('install_optional_mod', { id });
+  $('#mod-detail-modal').close();
+});
+$('#mod-detail-modal')?.addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) e.currentTarget.close();
+});
+$('#mod-detail-link')?.addEventListener('click', (e) => {
+  e.preventDefault();
+  if (e.currentTarget.href && e.currentTarget.href.startsWith('https://')) {
+    invoke('open_url', { url: e.currentTarget.href }).catch((err) => toast(err.message || String(err)));
+  }
+});
 
 $('#mods-add').addEventListener('click', () => userModsAction('add_user_mod'));
 $('#optional-mods').addEventListener('click', (e) => {
   const install = e.target.closest('[data-install-optional]');
-  if (install) userModsAction('install_optional_mod', { id: install.dataset.installOptional });
-  if (e.target.closest('[data-open-logs]')) {
-    invoke('open_logs_folder').catch((error) => toast(error.message || String(error)));
+  if (install) {
+    userModsAction('install_optional_mod', { id: install.dataset.installOptional });
+    return;
   }
+  const info = e.target.closest('[data-optional-info]');
+  if (info) openOptionalDetail(info.dataset.optionalInfo);
 });
 $('#open-logs').addEventListener('click', () => {
   invoke('open_logs_folder').catch((error) => toast(error.message || String(error)));
@@ -937,13 +1453,46 @@ $('#clear-cache').addEventListener('click', async () => {
 $('#mods-catalog').addEventListener('click', () => {
   invoke('open_url', { url: 'https://mods.vintagestory.at' }).catch((error) => toast(error.message || String(error)));
 });
-$('#mods-list').addEventListener('change', (e) => {
-  if (!e.target.matches('[data-mod-move]')) return;
-  const row = e.target.closest('.mod-actions');
-  userModsAction('move_user_mod', { file: row.dataset.modFile, from: row.dataset.modScope, to: e.target.value });
+function closeScopeMenus(except = null) {
+  for (const dd of document.querySelectorAll('[data-scope-dropdown]')) {
+    if (dd === except) continue;
+    const btn = dd.querySelector('[data-scope-toggle]');
+    const menu = dd.querySelector('.scope-menu');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+    if (menu) menu.hidden = true;
+  }
+}
+
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('[data-scope-dropdown]')) closeScopeMenus();
 });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeScopeMenus();
+});
+
 $('#mods-list').addEventListener('click', async (e) => {
+  const toggle = e.target.closest('[data-scope-toggle]');
+  if (toggle) {
+    const dd = toggle.closest('[data-scope-dropdown]');
+    const menu = dd.querySelector('.scope-menu');
+    const open = menu.hidden;
+    closeScopeMenus(open ? dd : null);
+    menu.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    return;
+  }
+  const opt = e.target.closest('[data-mod-scope-opt]');
+  if (opt) {
+    const row = opt.closest('.mod-actions');
+    const to = opt.dataset.modScopeOpt;
+    closeScopeMenus();
+    if (to && to !== row.dataset.modScope) {
+      userModsAction('move_user_mod', { file: row.dataset.modFile, from: row.dataset.modScope, to });
+    }
+    return;
+  }
   if (!e.target.matches('[data-mod-remove]')) return;
+  closeScopeMenus();
   const row = e.target.closest('.mod-actions');
   const ok = await confirmAction({ title: 'Удалить мод?', text: `Файл ${row.dataset.modFile} будет удалён.`, ok: 'Удалить' });
   if (ok) userModsAction('remove_user_mod', { file: row.dataset.modFile, scope: row.dataset.modScope });
@@ -954,13 +1503,116 @@ $('#mods-list').addEventListener('click', async (e) => {
 let wikiCategories = null;
 let wikiLoading = false;
 let wikiPageSlug = null;
+let wikiTocObserver = null;
 const wikiPages = new Map();
+
+const WIKI_NPC_AVATARS = new Set([
+  'bosshunter', 'desert-priest', 'herald', 'innkeeper',
+  'moonweaver', 'priest', 'treasurer', 'trial-warden', 'warlord',
+]);
+
+const WIKI_CAT_BANNERS = new Set([
+  'quests', 'pve', 'items', 'creatures', 'runes', 'achievements', 'books', 'misc',
+]);
+
+/* Встроенные SVG-иконки вместо FontAwesome (без внешних шрифтов и CDN). */
+const WIKI_ICONS = {
+  'fa-scroll': '<path d="M8 3h10a3 3 0 0 1 3 3v2h-3V6H8a2 2 0 0 0-2 2v10a3 3 0 0 1-3 3h11a3 3 0 0 0 3-3V8"/><path d="M5 18a2 2 0 0 1 2 2H4a2 2 0 0 1 1-2z"/><path d="M9 10h6M9 14h4"/>',
+  'fa-dungeon': '<path d="M4 21V9a8 8 0 0 1 16 0v12"/><path d="M9 21v-6a3 3 0 0 1 6 0v6"/><path d="M2 21h20"/>',
+  'fa-gem': '<path d="M6 3h12l4 6-10 12L2 9l4-6z"/><path d="M2 9h20M12 21 8 9l4-6 4 6-4 12z"/>',
+  'fa-dragon': '<path d="M12 3c4 0 7 3 7 7 0 5-4 8-7 11-3-3-7-6-7-11 0-4 3-7 7-7z"/><circle cx="9.5" cy="10" r="1"/><circle cx="14.5" cy="10" r="1"/>',
+  'fa-magic': '<path d="m15 4 5 5L8 21l-5-5L15 4z"/><path d="M12 7l5 5M4 4l1 2 2 1-2 1-1 2-1-2-2-1 2-1 1-2z"/>',
+  'fa-trophy': '<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4z"/><path d="M7 6H4v2a3 3 0 0 0 3 3M17 6h3v2a3 3 0 0 1-3 3"/>',
+  'fa-book': '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
+  'fa-compass': '<circle cx="12" cy="12" r="9"/><polygon points="16 8 14 14 8 16 10 10 16 8"/>',
+  'fa-bone': '<path d="M17 10c.7-.7 1.7 0 2.5-.7a2.5 2.5 0 1 0-3.5-3.5c-.7.8 0 1.8-.7 2.5l-7 7c-.7.7-1.7 0-2.5.7a2.5 2.5 0 1 0 3.5 3.5c.7-.8 0-1.8.7-2.5l7-7z"/>',
+  'fa-ankh': '<circle cx="12" cy="7" r="3.5"/><path d="M12 10.5V21M8 14h8"/>',
+  'fa-meteor': '<path d="M19 5 9 15"/><circle cx="8" cy="16" r="4"/><path d="M14 4l-3 3M20 10l-3 3"/>',
+  'fa-gamepad': '<rect x="3" y="7" width="18" height="10" rx="4"/><path d="M7 12h4M9 10v4"/><circle cx="15.5" cy="11" r="0.8"/><circle cx="17.5" cy="13" r="0.8"/>',
+  'fa-server': '<rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><circle cx="7" cy="7" r="0.8"/><circle cx="7" cy="17" r="0.8"/>',
+  'fa-arrow-right': '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  'fa-triangle-exclamation': '<path d="M12 3 2 20h20L12 3z"/><path d="M12 9v5M12 17h.01"/>',
+  'fa-circle-info': '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  'fa-info-circle': '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  'fa-lightbulb': '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.6 1 1.5 1 2.5h6c0-1 .3-1.9 1-2.5A6 6 0 0 0 12 3z"/>',
+  'fa-map-marker-alt': '<path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2"/>',
+  'fa-heart': '<path d="M12 20s-7-4.5-9-9a5 5 0 0 1 9-3 5 5 0 0 1 9 3c-2 4.5-9 9-9 9z"/>',
+  'fa-heart-pulse': '<path d="M12 20s-7-4.5-9-9a5 5 0 0 1 9-3 5 5 0 0 1 9 3c-2 4.5-9 9-9 9z"/><path d="M7 12h2l1.5-2.5L13 14l1.5-2H17"/>',
+  'fa-shield-halved': '<path d="M12 3 4 6v6c0 5 3.5 8.5 8 10 4.5-1.5 8-5 8-10V6l-8-3z"/>',
+  'fa-khanda': '<path d="M5 19 19 5M14 5h5v5M5 5l6 6M13 13l6 6"/>',
+  'fa-crosshairs': '<circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
+  'fa-bullseye': '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1"/>',
+  'fa-skull': '<circle cx="12" cy="10" r="6"/><path d="M9 16v3h6v-3M10 10h.01M14 10h.01"/>',
+  'fa-clock': '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  'fa-utensils': '<path d="M6 3v7a2 2 0 0 0 4 0V3M8 12v9M16 3v18M16 3a4 4 0 0 1 3 4v4h-3"/>',
+  'fa-hammer': '<path d="m14 4 6 6-2 2-6-6 2-2zM4 20l9-9"/>',
+  'fa-gauge-high': '<path d="M4 17a8 8 0 1 1 16 0"/><path d="m12 14 4-4"/>',
+  'fa-person-walking': '<circle cx="12" cy="5" r="2"/><path d="m9 21 2-6 3 2v4M7 13l3-3 3 1 3 2"/>',
+  'fa-arrows-left-right': '<path d="M4 12h16M8 8l-4 4 4 4M16 8l4 4-4 4"/>',
+  'fa-arrow-up': '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  'fa-arrow-up-from-bracket': '<path d="M12 15V4M7 9l5-5 5 5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
+  'fa-user': '<circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/>',
+  'fa-cube': '<path d="M12 2 3 7v10l9 5 9-5V7l-9-5z"/><path d="M3 7l9 5 9-5M12 12v10"/>',
+  'fa-star': '<polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/>',
+  'fa-file-alt': '<path d="M6 3h9l4 4v14H6V3z"/><path d="M9 12h6M9 16h4"/>',
+  'fa-home': '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M9.5 20v-6h5v6"/>',
+  'fa-handshake': '<path d="M11 17a2 2 0 0 1-2.8 0L4 12.8a2 2 0 0 1 0-2.8l2-2a2 2 0 0 1 2.8 0L12 11l3.2-3a2 2 0 0 1 2.8 0l2 2a2 2 0 0 1 0 2.8L15.8 17a2 2 0 0 1-2.8 0L11 15"/>',
+  'fa-shield': '<path d="M12 3 4 6v6c0 5 3.5 8.5 8 10 4.5-1.5 8-5 8-10V6l-8-3z"/>',
+  'fa-balance-scale': '<path d="M12 3v18M5 7h14M7 7 4 14h6L7 7zm10 0-3 7h6l-3-7zM8 21h8"/>',
+  'fa-chess-rook': '<path d="M6 20h12M7 20l1-10h8l1 10M6 10h12V4h-2.5v2.5h-2.5V4h-2v2.5H8.5V4H6v6z"/>',
+  'fa-layer-group': '<polygon points="12 3 2 8 12 13 22 8 12 3"/><polyline points="2 13 12 18 22 13"/><polyline points="2 18 12 23 22 18"/>',
+};
+
+function wikiSvg(iconSpec, cls = 'wiki-svg') {
+  const key = (iconSpec || '').split(/\s+/).find((c) => WIKI_ICONS[c]) || 'fa-file-alt';
+  return `<svg class="${cls}" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${WIKI_ICONS[key]}</svg>`;
+}
 
 const bySort = (a, b) => a.sort - b.sort;
 
-function wikiLink(page) {
+function wikiCategoryBySlug(slug) {
+  return wikiCategories?.find((c) => c.slug === slug) || null;
+}
+
+function wikiRootCategory(catSlug) {
+  let cur = wikiCategoryBySlug(catSlug);
+  while (cur && cur.parentSlug) {
+    const parent = wikiCategoryBySlug(cur.parentSlug);
+    if (!parent) break;
+    cur = parent;
+  }
+  return cur;
+}
+
+function wikiCategoryTotalPages(cat) {
+  const own = cat.pages?.length || 0;
+  const kids = (wikiCategories || []).filter((c) => c.parentSlug === cat.slug);
+  return own + kids.reduce((sum, child) => sum + wikiCategoryTotalPages(child), 0);
+}
+
+function wikiFirstPageSlug(cat) {
+  const own = [...(cat.pages || [])].sort(bySort);
+  if (own.length) return own[0].slug;
+  const kids = (wikiCategories || []).filter((c) => c.parentSlug === cat.slug).sort(bySort);
+  for (const child of kids) {
+    const slug = wikiFirstPageSlug(child);
+    if (slug) return slug;
+  }
+  return null;
+}
+
+function pluralPages(n) {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return `${n} страница`;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return `${n} страницы`;
+  return `${n} страниц`;
+}
+
+function wikiLink(page, catName) {
   const current = page.slug === wikiPageSlug ? ' aria-current="true"' : '';
-  return `<button class="wiki-link" data-wiki-page="${escapeHtml(page.slug)}"${current}>${escapeHtml(page.title)}</button>`;
+  const sub = catName ? `<span class="wiki-link-cat">${escapeHtml(catName)}</span>` : '';
+  return `<button class="wiki-link" data-wiki-page="${escapeHtml(page.slug)}"${current}><span>${escapeHtml(page.title)}</span>${sub}</button>`;
 }
 
 function wikiBranch(category) {
@@ -968,11 +1620,17 @@ function wikiBranch(category) {
   const pages = [...category.pages].sort(bySort);
   const hasCurrent = (c) => c.pages.some((p) => p.slug === wikiPageSlug)
     || wikiCategories.filter((x) => x.parentSlug === c.slug).some(hasCurrent);
+  const isRoot = !category.parentSlug;
   return `
-    <details class="wiki-category"${hasCurrent(category) ? ' open' : ''}>
-      <summary>${escapeHtml(category.name)}</summary>
-      ${children.map(wikiBranch).join('')}
-      ${pages.map(wikiLink).join('')}
+    <details class="wiki-category${isRoot ? ' is-root' : ' is-child'}"${hasCurrent(category) ? ' open' : ''}>
+      <summary>
+        <span class="wiki-cat-icon">${wikiSvg(category.icon)}</span>
+        <span class="wiki-cat-name">${escapeHtml(category.name)}</span>
+      </summary>
+      <div class="wiki-cat-children">
+        ${children.map(wikiBranch).join('')}
+        ${pages.map((p) => wikiLink(p)).join('')}
+      </div>
     </details>`;
 }
 
@@ -984,122 +1642,865 @@ function renderWikiTree() {
   }
   const query = $('#wiki-search').value.trim().toLowerCase();
   if (query) {
-    const found = wikiCategories.flatMap((c) => c.pages).filter((p) => p.title.toLowerCase().includes(query));
-    host.innerHTML = found.map(wikiLink).join('') || '<p class="news-empty">Ничего не найдено.</p>';
+    const found = wikiCategories.flatMap((c) =>
+      c.pages
+        .filter((p) => p.title.toLowerCase().includes(query) || c.name.toLowerCase().includes(query))
+        .map((p) => ({ page: p, catName: c.name }))
+    );
+    host.innerHTML = found.map(({ page, catName }) => wikiLink(page, catName)).join('') || '<p class="news-empty">Ничего не найдено.</p>';
     return;
   }
   host.innerHTML = wikiCategories.filter((c) => !c.parentSlug).sort(bySort).map(wikiBranch).join('');
 }
 
-async function loadWiki() {
-  if (wikiCategories || wikiLoading) return;
+function renderWikiHome() {
+  const grid = $('#wiki-cat-grid');
+  const results = $('#wiki-home-results');
+  if (!wikiCategories) {
+    results.hidden = true;
+    grid.innerHTML = `<p class="news-empty">${wikiLoading ? 'Загружаем разделы вики…' : 'Вики сейчас недоступна.'}</p>`;
+    return;
+  }
+
+  const query = ($('#wiki-home-search')?.value || '').trim().toLowerCase();
+  if (query) {
+    const matches = wikiCategories.flatMap((c) =>
+      c.pages
+        .filter((p) =>
+          p.title.toLowerCase().includes(query)
+          || c.name.toLowerCase().includes(query)
+          || (c.description || '').toLowerCase().includes(query)
+        )
+        .map((p) => ({ page: p, cat: c }))
+    );
+    results.hidden = false;
+    results.innerHTML = matches.length
+      ? `<div class="wiki-results-head">Найдено статей: ${matches.length}</div>
+         <div class="wiki-results-grid">${matches.slice(0, 30).map(({ page, cat }) => `
+           <button class="wiki-result-card" data-wiki-page="${escapeHtml(page.slug)}">
+             <span class="wiki-result-cat">${wikiSvg(cat.icon)} ${escapeHtml(cat.name)}</span>
+             <span class="wiki-result-title">${escapeHtml(page.title)}</span>
+           </button>`).join('')}</div>`
+      : '<p class="news-empty">По вашему запросу ничего не найдено.</p>';
+  } else {
+    results.hidden = true;
+    results.innerHTML = '';
+  }
+
+  const roots = wikiCategories.filter((c) => !c.parentSlug).sort(bySort);
+  grid.innerHTML = roots.map((cat) => {
+    const count = wikiCategoryTotalPages(cat);
+    const firstSlug = wikiFirstPageSlug(cat);
+    const imgUrl = WIKI_CAT_BANNERS.has(cat.slug) ? `${SITE}/uploads/wiki/categories/${cat.slug}-384.webp` : '';
+    return `
+      <button class="wiki-cat-card" data-wiki-cat="${escapeHtml(cat.slug)}" data-wiki-first="${escapeHtml(firstSlug || '')}">
+        ${imgUrl ? `<span class="wiki-cat-media"><img class="wiki-cat-bg" src="${escapeHtml(imgUrl)}" alt="" loading="lazy" decoding="async"></span>` : ''}
+        <div class="wiki-cat-overlay">
+          <div class="wiki-cat-card-title">${wikiSvg(cat.icon, 'wiki-svg wiki-svg-lg')}<span>${escapeHtml(cat.name)}</span></div>
+          ${cat.description ? `<p class="wiki-cat-card-desc">${escapeHtml(cat.description)}</p>` : ''}
+          <span class="wiki-cat-badge">${wikiSvg('fa-file-alt')} ${pluralPages(count)}</span>
+        </div>
+      </button>`;
+  }).join('');
+}
+
+function showWikiHome() {
+  wikiPageSlug = null;
+  if (wikiTocObserver) {
+    wikiTocObserver.disconnect();
+    wikiTocObserver = null;
+  }
+  $('#wiki-home').hidden = false;
+  $('#wiki-reader').hidden = true;
+  renderWikiHome();
+  $('#wiki-home').scrollTop = 0;
+}
+
+async function loadWiki(forceRefresh = false) {
+  if ((wikiCategories && !forceRefresh) || wikiLoading) {
+    if (!wikiPageSlug && wikiCategories) showWikiHome();
+    return;
+  }
   wikiLoading = true;
-  renderWikiTree();
+  const done = !wikiCategories ? beginPageLoad('wiki', 'Загрузка вики…') : () => {};
+  if (!wikiCategories) {
+    renderWikiHome();
+    renderWikiTree();
+  }
   try {
-    wikiCategories = (await invoke('fetch_wiki_index')).categories;
+    const fresh = (await invoke('fetch_wiki_index')).categories;
+    if (Array.isArray(fresh) && fresh.length) wikiCategories = fresh;
   } catch {
     // Следующая попытка будет при новом открытии вкладки.
   }
   wikiLoading = false;
-  renderWikiTree();
-  if (!wikiPageSlug) $('#wiki-article').innerHTML = '<p class="news-empty">Выберите статью слева.</p>';
+  done();
+  if (document.body.dataset.page === 'wiki') {
+    renderWikiTree();
+    if (!wikiPageSlug) showWikiHome();
+  }
+}
+
+function replaceWikiFaIcons(root) {
+  for (const el of root.querySelectorAll('i[class*="fa-"]')) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = wikiSvg(el.className, 'wiki-svg wiki-inline-svg');
+    el.replaceWith(tpl.content.firstChild);
+  }
+}
+
+function enhanceWikiDialogues(root, page) {
+  const npcAvatar = WIKI_NPC_AVATARS.has(page.slug) ? `${SITE}/uploads/wiki/npcs/${page.slug}.webp` : null;
+  const playerAvatar = `${SITE}/uploads/wiki/player.webp`;
+
+  const blocks = [...root.querySelectorAll(':scope > .wiki-dialogue')];
+  let idx = 0;
+  while (idx < blocks.length) {
+    const thread = document.createElement('div');
+    thread.className = 'wiki-dlg-thread';
+    const first = blocks[idx];
+    first.before(thread);
+
+    let cur = first;
+    while (cur && cur.classList && cur.classList.contains('wiki-dialogue')) {
+      const next = cur.nextElementSibling;
+      for (const q of cur.querySelectorAll('.dlg-q')) {
+        const icon = q.querySelector('.wiki-svg');
+        const ava = document.createElement('img');
+        ava.className = 'dlg-avatar dlg-avatar-player';
+        ava.src = playerAvatar;
+        ava.alt = '';
+        ava.loading = 'lazy';
+        ava.decoding = 'async';
+        if (icon) icon.replaceWith(ava);
+        else q.prepend(ava);
+      }
+      for (const a of cur.querySelectorAll('.dlg-a')) {
+        if (npcAvatar) {
+          const ava = document.createElement('img');
+          ava.className = 'dlg-avatar dlg-avatar-npc';
+          ava.src = npcAvatar;
+          ava.alt = page.title || '';
+          ava.loading = 'lazy';
+          ava.decoding = 'async';
+          a.prepend(ava);
+        }
+        const bubble = a.querySelector('.dlg-bubble-a');
+        if (bubble && page.title) {
+          const speaker = document.createElement('div');
+          speaker.className = 'dlg-speaker';
+          speaker.textContent = page.title;
+          bubble.prepend(speaker);
+        }
+      }
+      thread.append(cur);
+      cur = next;
+    }
+    while (idx < blocks.length && blocks[idx].parentElement === thread) idx++;
+  }
+}
+
+function enhanceWikiTables(root) {
+  for (const wrap of root.querySelectorAll('.table-scroll')) {
+    wrap.setAttribute('tabindex', '0');
+    wrap.setAttribute('role', 'region');
+    wrap.setAttribute('aria-label', 'Таблица');
+
+    const table = wrap.querySelector('table');
+    if (!table) continue;
+    const rows = [...table.querySelectorAll('tr')];
+    if (rows.length >= 2 && rows.length <= 5) {
+      const headers = [...rows[0].querySelectorAll('th')].map((th) => th.textContent.trim().toLowerCase());
+      if (headers.length === 2 && headers[0] === 'параметр' && headers[1] === 'значение') {
+        const kpis = rows.slice(1).map((tr) => {
+          const cells = tr.querySelectorAll('td');
+          return cells.length === 2
+            ? { label: cells[0].textContent.trim(), value: cells[1].textContent.trim() }
+            : null;
+        }).filter(Boolean);
+        if (kpis.length === rows.length - 1 && kpis.every((k) => k.value.length <= 28)) {
+          const kpiRow = document.createElement('div');
+          kpiRow.className = 'wiki-kpi-row';
+          kpiRow.innerHTML = kpis.map((k) => `
+            <div class="wiki-kpi">
+              <span class="wiki-kpi-label">${escapeHtml(k.label)}</span>
+              <span class="wiki-kpi-value">${escapeHtml(k.value)}</span>
+            </div>`).join('');
+          wrap.replaceWith(kpiRow);
+        }
+      }
+    }
+  }
+}
+
+function setupWikiToc(body, page) {
+  if (wikiTocObserver) {
+    wikiTocObserver.disconnect();
+    wikiTocObserver = null;
+  }
+  const rail = $('#wiki-toc-rail');
+  const list = $('#wiki-toc-list');
+  const grid = $('#wiki-reader-grid');
+  const headings = [...body.querySelectorAll('h2, h3')];
+  const tocItems = (Array.isArray(page.toc) && page.toc.length > 0)
+    ? page.toc
+    : headings.map((h, i) => ({ id: `section-${i + 1}`, level: Number(h.tagName[1]), text: h.textContent.trim() }));
+
+  if (tocItems.length < 2 || headings.length === 0) {
+    rail.hidden = true;
+    grid.classList.add('no-toc');
+    list.innerHTML = '';
+    return;
+  }
+
+  headings.forEach((h, i) => {
+    const id = tocItems[i]?.id || `wiki-sec-${i + 1}`;
+    h.dataset.tocId = id;
+  });
+
+  rail.hidden = false;
+  grid.classList.remove('no-toc');
+  list.innerHTML = tocItems.map((item, i) => {
+    const lvl = item.level >= 3 ? ' is-sub' : '';
+    const active = i === 0 ? ' aria-current="true"' : '';
+    return `<button class="wiki-toc-link${lvl}" data-toc-target="${escapeHtml(item.id)}"${active}>${escapeHtml(item.text)}</button>`;
+  }).join('');
+
+  const scrollBox = $('#wiki-reader');
+  const setActive = (id) => {
+    for (const btn of list.querySelectorAll('.wiki-toc-link')) {
+      btn.setAttribute('aria-current', btn.dataset.tocTarget === id ? 'true' : 'false');
+    }
+  };
+
+  if ('IntersectionObserver' in window) {
+    wikiTocObserver = new IntersectionObserver((entries) => {
+      const visible = entries
+        .filter((e) => e.isIntersecting)
+        .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+      if (visible.length) setActive(visible[0].target.dataset.tocId);
+    }, { root: scrollBox, rootMargin: '-10% 0px -70% 0px', threshold: 0 });
+    headings.forEach((h) => wikiTocObserver.observe(h));
+  }
+}
+
+function estimateReadMinutes(html) {
+  const words = (html || '').replace(/<[^>]+>/g, ' ').trim().split(/\s+/).filter(Boolean).length;
+  return Math.max(1, Math.round(words / 180));
+}
+
+function formatWikiDate(ts) {
+  if (!ts) return '';
+  try {
+    return new Date(ts * 1000).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
+  } catch {
+    return '';
+  }
 }
 
 function renderWikiPage(page) {
-  const step = (target, label) => (target ? `<button class="btn btn-ghost" data-wiki-page="${escapeHtml(target.slug)}">${label}: ${escapeHtml(target.title)}</button>` : '');
   const site = `${SITE}/wiki/?c=${encodeURIComponent(page.catSlug)}&p=${encodeURIComponent(page.slug)}`;
+  const rootCat = wikiRootCategory(page.catSlug);
+  const bannerSlug = rootCat && WIKI_CAT_BANNERS.has(rootCat.slug) ? rootCat.slug : null;
+  const bannerUrl = bannerSlug ? `${SITE}/uploads/wiki/categories/${bannerSlug}-wide.webp` : `${SITE}/uploads/wiki/cover-960.webp`;
+  const readMins = estimateReadMinutes(page.contentHtml);
+  const tocCount = Array.isArray(page.toc) ? page.toc.filter((t) => t.level <= 2).length : 0;
+  const updatedStr = formatWikiDate(page.updated);
+
+  const hero = $('#wiki-hero');
+  hero.innerHTML = `
+    <img class="wiki-hero-bg" src="${escapeHtml(bannerUrl)}" alt="" decoding="async">
+    <div class="wiki-hero-inner">
+      <div class="wiki-breadcrumbs">
+        <button class="wiki-crumb-btn" id="wiki-crumb-home" type="button">Вики</button>
+        ${rootCat && rootCat.slug !== page.catSlug ? `<span class="wiki-crumb-sep">✦</span><span>${escapeHtml(rootCat.name)}</span>` : ''}
+        <span class="wiki-crumb-sep">✦</span>
+        <span>${escapeHtml(page.catName || '')}</span>
+      </div>
+      <h1 class="wiki-hero-title">${escapeHtml(page.title)}</h1>
+      <div class="wiki-hero-meta">
+        ${tocCount > 1 ? `<span>${tocCount} разд.</span>` : ''}
+        <span>~${readMins} мин чтения</span>
+        ${page.views ? `<span>${page.views} просм.</span>` : ''}
+        ${updatedStr ? `<span>Обновлено: ${escapeHtml(updatedStr)}</span>` : ''}
+      </div>
+    </div>
+    <a class="btn btn-ghost wiki-hero-ext article-site-link" href="${escapeHtml(site)}">На сайте ↗</a>`;
+
+  const stepCard = (target, label, dir) => (target
+    ? `<button class="wiki-nav-card is-${dir}" data-wiki-page="${escapeHtml(target.slug)}">
+         <span class="wiki-nav-label">${label}</span>
+         <span class="wiki-nav-title">${escapeHtml(target.title)}</span>
+       </button>`
+    : '<div class="wiki-nav-spacer"></div>');
+
   const el = $('#wiki-article');
   el.innerHTML = `
-    <div class="meta"><span>${escapeHtml(page.catName)}</span></div>
-    <h2>${escapeHtml(page.title)}</h2>
-    <div class="article-body" id="wiki-body"></div>
-    <div class="wiki-steps">${step(page.prev, 'Назад')}${step(page.next, 'Дальше')}</div>
-    <a class="btn btn-ghost article-site-link" href="${escapeHtml(site)}">Читать на сайте</a>`;
-  copyArticleNodes(new DOMParser().parseFromString(page.contentHtml, 'text/html').body, $('#wiki-body'));
-  el.scrollTop = 0;
+    <div class="article-body wiki-body" id="wiki-body"></div>
+    ${(page.prev || page.next) ? `<div class="wiki-nav-cards">${stepCard(page.prev, '← Предыдущая', 'prev')}${stepCard(page.next, 'Следующая →', 'next')}</div>` : ''}`;
+
+  const body = $('#wiki-body');
+  copyArticleNodes(new DOMParser().parseFromString(page.contentHtml || '', 'text/html').body, body, { wiki: true });
+  replaceWikiFaIcons(body);
+  enhanceWikiDialogues(body, page);
+  enhanceWikiTables(body);
+  setupWikiToc(body, page);
+
+  $('#wiki-reader').scrollTop = 0;
 }
 
 async function openWikiPage(slug) {
+  const wasReaderOpen = !$('#wiki-reader').hidden;
   wikiPageSlug = slug;
   if (document.body.dataset.page !== 'wiki') showPage('wiki');
+  $('#wiki-home').hidden = true;
+  $('#wiki-reader').hidden = false;
   renderWikiTree();
   const el = $('#wiki-article');
-  if (!wikiPages.has(slug)) el.innerHTML = '<p class="news-empty">Загружаем статью…</p>';
+  const cached = wikiPages.get(slug);
+  if (cached) {
+    renderWikiPage(cached);
+    return;
+  }
+  if (!wasReaderOpen) {
+    $('#wiki-hero').innerHTML = '';
+    el.innerHTML = '';
+    $('#wiki-toc-rail').hidden = true;
+  }
+  const done = beginPageLoad('wiki', 'Загрузка статьи…');
   try {
-    const page = wikiPages.get(slug) || await invoke('fetch_wiki_page', { slug });
+    const page = await invoke('fetch_wiki_page', { slug });
     wikiPages.set(slug, page);
     if (wikiPageSlug === slug) renderWikiPage(page);
   } catch {
     if (wikiPageSlug === slug) el.innerHTML = '<p class="news-empty">Не удалось загрузить статью.</p>';
+  } finally {
+    done();
   }
 }
 
 $('#wiki-search').addEventListener('input', renderWikiTree);
+$('#wiki-home-search').addEventListener('input', renderWikiHome);
+$('#wiki-home-btn').addEventListener('click', showWikiHome);
 $('#page-wiki').addEventListener('click', (e) => {
+  if (e.target.closest('#wiki-crumb-home')) {
+    showWikiHome();
+    return;
+  }
+  const catBtn = e.target.closest('[data-wiki-cat]');
+  if (catBtn && catBtn.dataset.wikiFirst) {
+    openWikiPage(catBtn.dataset.wikiFirst);
+    return;
+  }
+  const tocBtn = e.target.closest('[data-toc-target]');
+  if (tocBtn) {
+    const target = $('#wiki-body')?.querySelector(`[data-toc-id="${CSS.escape(tocBtn.dataset.tocTarget)}"]`);
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
   const link = e.target.closest('[data-wiki-page]');
-  if (link) openWikiPage(link.dataset.wikiPage);
+  if (link) {
+    openWikiPage(link.dataset.wikiPage);
+    return;
+  }
+  const ext = e.target.closest('.wiki-hero-ext');
+  if (ext) {
+    e.preventDefault();
+    invoke('open_url', { url: ext.href }).catch((err) => toast(err.message || String(err)));
+  }
 });
 
-/* ---------- Правила ---------- */
+document.addEventListener('keydown', (e) => {
+  const page = document.body.dataset.page;
+  if (page !== 'wiki' && page !== 'rules' && page !== 'mods') return;
+  if (e.key === '/' && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA') {
+    if (page === 'mods' && modsActiveTab !== 'server') return;
+    e.preventDefault();
+    if (page === 'wiki') {
+      const target = $('#wiki-home').hidden ? $('#wiki-search') : $('#wiki-home-search');
+      target?.focus();
+    } else if (page === 'rules') {
+      $('#rules-search')?.focus();
+    } else {
+      $('#server-mods-search')?.focus();
+    }
+  } else if (e.key === 'Escape' && page === 'rules' && document.activeElement === $('#rules-search')) {
+    $('#rules-search').value = '';
+    $('#rules-search').blur();
+    renderRules();
+  } else if (e.key === 'Escape' && page === 'mods' && document.activeElement === $('#server-mods-search')) {
+    $('#server-mods-search').value = '';
+    $('#server-mods-search').blur();
+    renderServerMods();
+  }
+});
+
+/* ---------- Правила (Codex) ---------- */
 
 let rulesSections = null;
 let rulesLoading = false;
 let rulesCurrent = null;
+let rulesCoverNow = 'cover';
+
+const RULES_ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+const RULES_NUM_RE = /^\s*(\d+(?:\.\d+)?)\.\s+/;
+const RULES_ABC = 'абвгдежзиклмнопрст';
+
+function pluralRu(n, one, few, many) {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return `${n} ${one}`;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return `${n} ${few}`;
+  return `${n} ${many}`;
+}
+
+function rulesCentred(node) {
+  return node.nodeType === Node.ELEMENT_NODE && /text-align:\s*center/i.test(node.getAttribute('style') || '');
+}
+
+function rulesBlank(node) {
+  return !node.textContent.replace(/\u00a0/g, ' ').trim() && !node.querySelector('img');
+}
+
+function rulesBlocks(pane) {
+  const out = [];
+  for (const n of pane.childNodes) {
+    if (n.nodeType === Node.TEXT_NODE) {
+      if (n.textContent.trim()) {
+        const p = document.createElement('p');
+        p.textContent = n.textContent.trim();
+        out.push(p);
+      }
+      continue;
+    }
+    if (n.nodeType !== Node.ELEMENT_NODE) continue;
+    if (n.tagName === 'DIV' && rulesCentred(n) && n.querySelector('p, div')) {
+      for (const c of n.children) {
+        c.setAttribute('style', 'text-align:center');
+        out.push(c);
+      }
+      continue;
+    }
+    if (n.tagName === 'DIV') {
+      let d = n;
+      while (d.children.length === 1 && d.firstElementChild.tagName === 'DIV') d = d.firstElementChild;
+      const p2 = document.createElement('p');
+      copyArticleNodes(d, p2);
+      out.push(p2);
+      continue;
+    }
+    out.push(n);
+  }
+  return out;
+}
+
+function stripLeadingRuleNum(node) {
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT, null);
+  let t;
+  while ((t = walker.nextNode())) {
+    if (!t.nodeValue.trim()) continue;
+    t.nodeValue = t.nodeValue.replace(RULES_NUM_RE, '');
+    return;
+  }
+}
+
+function parseRuleSection(pane, secIndex) {
+  const list = rulesBlocks(pane);
+  let title = '';
+  let subtitle = '';
+  let k = 0;
+  while (k < list.length && (rulesBlank(list[k]) || list[k].tagName === 'HR')) k++;
+  if (k < list.length && rulesCentred(list[k]) && !RULES_NUM_RE.test(list[k].textContent)) {
+    title = list[k].textContent.trim();
+    k++;
+  }
+  while (k < list.length && (rulesBlank(list[k]) || list[k].tagName === 'HR')) k++;
+  if (k < list.length && rulesCentred(list[k]) && !RULES_NUM_RE.test(list[k].textContent)) {
+    subtitle = list[k].textContent.trim();
+    k++;
+  }
+
+  const items = [];
+  const usedIds = new Set();
+  let curRule = null;
+
+  for (; k < list.length; k++) {
+    const n = list[k];
+    if (n.tagName === 'HR' || rulesBlank(n)) continue;
+    const match = n.tagName === 'P' ? RULES_NUM_RE.exec(n.textContent) : null;
+    if (match) {
+      const code = `${secIndex}.${match[1]}`;
+      let ruleId = `r${code.replace(/\./g, '-')}`;
+      let dup = 2;
+      while (usedIds.has(ruleId)) ruleId = `r${code.replace(/\./g, '-')}-${dup++}`;
+      usedIds.add(ruleId);
+
+      const cleanP = document.createElement('p');
+      copyArticleNodes(n, cleanP);
+      stripLeadingRuleNum(cleanP);
+
+      curRule = {
+        kind: 'rule',
+        id: ruleId,
+        code,
+        isSub: match[1].includes('.'),
+        nodes: [cleanP],
+        lists: [],
+      };
+      items.push(curRule);
+    } else if ((n.tagName === 'UL' || n.tagName === 'OL') && curRule) {
+      const cleanList = document.createElement(n.tagName);
+      copyArticleNodes(n, cleanList);
+      curRule.lists.push(cleanList);
+    } else {
+      const noteNode = document.createElement('div');
+      copyArticleNodes(n, noteNode);
+      items.push({ kind: 'note', node: noteNode });
+      curRule = null;
+    }
+  }
+
+  const ruleCount = items.filter((it) => it.kind === 'rule').length;
+  return { title, subtitle, items, ruleCount };
+}
+
+function parseRules(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  let secNum = 0;
+  const sections = [...doc.querySelectorAll('.rules-menu-link')].map((link) => {
+    const id = (link.getAttribute('href') || '').slice(1);
+    const pane = doc.getElementById(id);
+    if (!pane) return null;
+    const iconEl = link.querySelector('i');
+    const icon = iconEl ? iconEl.className : 'fa-scroll';
+    const name = link.textContent.trim();
+    const coverAttr = pane.getAttribute('data-cover') || 'cover';
+    const cover = /^[a-z0-9-]+$/.test(coverAttr) ? coverAttr : 'cover';
+    const isHome = id === 'home' || pane.classList.contains('rules-pane-home');
+    if (isHome) {
+      return { id, name, icon, cover, isHome: true, node: pane, ruleCount: 0, items: [] };
+    }
+    secNum++;
+    const parsed = parseRuleSection(pane, secNum);
+    return {
+      id,
+      name,
+      icon,
+      cover,
+      isHome: false,
+      secNum,
+      roman: RULES_ROMAN[secNum - 1] || String(secNum),
+      title: parsed.title || name,
+      subtitle: parsed.subtitle,
+      items: parsed.items,
+      ruleCount: parsed.ruleCount,
+    };
+  }).filter(Boolean);
+  return sections.length ? sections : null;
+}
+
+function setRulesHeroCover(cover) {
+  const img = $('#rules-hero-bg');
+  if (!img || cover === rulesCoverNow) return;
+  rulesCoverNow = cover;
+  img.classList.add('is-swapping');
+  const nextUrl = `${SITE}/uploads/rules/${cover}-960.webp`;
+  const pre = new Image();
+  pre.onload = () => {
+    if (rulesCoverNow !== cover) return;
+    img.src = nextUrl;
+    img.classList.remove('is-swapping');
+  };
+  pre.onerror = () => img.classList.remove('is-swapping');
+  pre.src = nextUrl;
+}
+
+function normSearch(str) {
+  return (str || '').toLowerCase().replace(/ё/g, 'е');
+}
+
+function highlightMatches(container, queryNorm) {
+  if (!queryNorm) return;
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, null);
+  const textNodes = [];
+  let t;
+  while ((t = walker.nextNode())) {
+    if (normSearch(t.nodeValue).includes(queryNorm)) textNodes.push(t);
+  }
+  for (const node of textNodes) {
+    const raw = node.nodeValue;
+    const norm = normSearch(raw);
+    const frag = document.createDocumentFragment();
+    let pos = 0;
+    let idx;
+    while ((idx = norm.indexOf(queryNorm, pos)) !== -1) {
+      if (idx > pos) frag.append(raw.slice(pos, idx));
+      const mark = document.createElement('mark');
+      mark.className = 'rules-hit';
+      mark.textContent = raw.slice(idx, idx + queryNorm.length);
+      frag.append(mark);
+      pos = idx + queryNorm.length;
+    }
+    if (pos < raw.length) frag.append(raw.slice(pos));
+    node.replaceWith(frag);
+  }
+}
+
+function buildRuleRowElement(rule, queryNorm) {
+  const row = document.createElement('div');
+  row.className = `rules-item${rule.isSub ? ' is-sub' : ''}`;
+  row.id = rule.id;
+
+  const numBtn = document.createElement('button');
+  numBtn.type = 'button';
+  numBtn.className = 'rules-item-num';
+  numBtn.dataset.ruleCopy = rule.id;
+  numBtn.title = 'Скопировать ссылку на правило';
+  numBtn.textContent = rule.code;
+
+  const body = document.createElement('div');
+  body.className = 'rules-item-body';
+  for (const n of rule.nodes) body.append(n.cloneNode(true));
+
+  for (const lst of rule.lists) {
+    const cloned = lst.cloneNode(true);
+    const lis = [...cloned.children].filter((c) => c.tagName === 'LI');
+    const isShort = lis.length > 2 && lis.every((li) => li.textContent.trim().length <= 48);
+    cloned.className = isShort ? 'rules-sublist is-short' : 'rules-sublist';
+    lis.forEach((li, idx) => {
+      const content = document.createElement('span');
+      content.className = 'rules-sublist-text';
+      while (li.firstChild) content.append(li.firstChild);
+      const badge = document.createElement('span');
+      badge.className = isShort ? 'rules-step-num' : 'rules-letter';
+      badge.textContent = isShort ? String(idx + 1) : `${RULES_ABC[idx] || '–'})`;
+      li.append(badge, content);
+    });
+    body.append(cloned);
+  }
+
+  if (queryNorm) highlightMatches(body, queryNorm);
+  row.append(numBtn, body);
+  return row;
+}
+
+function renderRulesSectionCard(section, queryNorm) {
+  const frag = document.createDocumentFragment();
+  const header = document.createElement('header');
+  header.className = 'rules-sec-head';
+  header.innerHTML = `
+    <span class="rules-sec-diamond"><span class="rules-sec-roman">${escapeHtml(section.roman)}</span></span>
+    <div class="rules-sec-title">
+      <div class="rules-sec-kicker">Раздел ${section.secNum}</div>
+      <h2>${escapeHtml(section.title)}</h2>
+      ${section.subtitle ? `<p class="rules-sec-sub">${escapeHtml(section.subtitle)}</p>` : ''}
+    </div>
+    <span class="rules-sec-count">${escapeHtml(pluralRu(section.ruleCount, 'правило', 'правила', 'правил'))}</span>`;
+  frag.append(header);
+
+  const body = document.createElement('div');
+  body.className = 'rules-sec-body';
+  for (const it of section.items) {
+    if (it.kind === 'rule') {
+      if (queryNorm) {
+        const text = `${it.code} ${it.nodes.map((n) => n.textContent).join(' ')} ${it.lists.map((l) => l.textContent).join(' ')}`;
+        if (!normSearch(text).includes(queryNorm)) continue;
+      }
+      body.append(buildRuleRowElement(it, queryNorm));
+    } else if (!queryNorm) {
+      const note = document.createElement('div');
+      note.className = 'rules-note';
+      note.append(it.node.cloneNode(true));
+      body.append(note);
+    }
+  }
+  frag.append(body);
+  return { frag, matchedCount: body.querySelectorAll('.rules-item').length };
+}
 
 function renderRules() {
   const list = $('#rules-list');
   const el = $('#rules-article');
+  const meta = $('#rules-hero-meta');
   if (!rulesSections) {
     list.innerHTML = '';
+    if (meta) meta.innerHTML = '';
     el.innerHTML = rulesLoading
       ? '<p class="news-empty">Загружаем правила…</p>'
       : `<p class="news-empty">Правила сейчас недоступны.</p><a class="btn btn-ghost article-site-link" href="${SITE}/rules">Читать на сайте</a>`;
     return;
   }
+
+  const contentSections = rulesSections.filter((s) => !s.isHome);
+  const totalRules = contentSections.reduce((sum, s) => sum + s.ruleCount, 0);
+  if (meta) {
+    meta.innerHTML = `
+      <span>${wikiSvg('fa-layer-group')} ${pluralRu(contentSections.length, 'раздел', 'раздела', 'разделов')}</span>
+      <span>${wikiSvg('fa-balance-scale')} ${pluralRu(totalRules, 'правило', 'правила', 'правил')}</span>`;
+  }
+
+  const rawQuery = ($('#rules-search')?.value || '').trim();
+  const queryNorm = rawQuery.length >= 2 ? normSearch(rawQuery) : '';
+
   list.innerHTML = rulesSections.map((section) => `
-    <li class="news-item"><button data-rules="${escapeHtml(section.id)}"${section.id === rulesCurrent ? ' aria-current="true"' : ''}>
-      <span class="title">${escapeHtml(section.name)}</span>
-    </button></li>`).join('');
-  const section = rulesSections.find((s) => s.id === rulesCurrent);
-  el.innerHTML = `
-    <h2>${escapeHtml(section.name)}</h2>
-    <div class="article-body" id="rules-body"></div>
-    <a class="btn btn-ghost article-site-link" href="${SITE}/rules">Читать на сайте</a>`;
-  copyArticleNodes(section.node, $('#rules-body'));
-  el.scrollTop = 0;
+    <li>
+      <button class="rules-menu-btn" data-rules="${escapeHtml(section.id)}"${!queryNorm && section.id === rulesCurrent ? ' aria-current="true"' : ''}>
+        <span class="wiki-cat-icon">${wikiSvg(section.icon)}</span>
+        <span class="rules-menu-name">${escapeHtml(section.name)}</span>
+        ${section.ruleCount > 0 ? `<span class="rules-menu-count">${section.ruleCount}</span>` : ''}
+      </button>
+    </li>`).join('');
+
+  el.textContent = '';
+
+  if (queryNorm) {
+    setRulesHeroCover('cover');
+    let totalFound = 0;
+    const resultsWrap = document.createElement('div');
+    resultsWrap.className = 'rules-search-results';
+
+    for (const sec of contentSections) {
+      const { frag, matchedCount } = renderRulesSectionCard(sec, queryNorm);
+      if (matchedCount > 0) {
+        totalFound += matchedCount;
+        const block = document.createElement('section');
+        block.className = 'rules-search-section';
+        block.append(frag);
+        resultsWrap.append(block);
+      }
+    }
+
+    const head = document.createElement('div');
+    head.className = 'rules-search-summary';
+    head.textContent = totalFound > 0
+      ? `Найдено ${pluralRu(totalFound, 'правило', 'правила', 'правил')} по запросу «${rawQuery}»`
+      : `Ничего не найдено по запросу «${rawQuery}»`;
+    el.append(head);
+    if (totalFound > 0) el.append(resultsWrap);
+    $('#rules-scroll').scrollTop = 0;
+    return;
+  }
+
+  const idx = Math.max(0, rulesSections.findIndex((s) => s.id === rulesCurrent));
+  const section = rulesSections[idx];
+  setRulesHeroCover(section.cover || 'cover');
+
+  if (section.isHome) {
+    const homeWrap = document.createElement('div');
+    homeWrap.className = 'rules-home-pane';
+    homeWrap.innerHTML = `
+      <div class="rules-home-intro">
+        <div class="rules-home-diamond" aria-hidden="true">✦</div>
+        <div class="rules-home-body" id="rules-home-body"></div>
+      </div>`;
+    el.append(homeWrap);
+    copyArticleNodes(section.node, $('#rules-home-body'));
+
+    if (contentSections.length) {
+      const grid = document.createElement('div');
+      grid.className = 'rules-chapter-grid';
+      grid.innerHTML = contentSections.map((sec) => {
+        const cover = sec.cover || 'cover';
+        const imgUrl = `${SITE}/uploads/rules/${encodeURIComponent(cover)}-960.webp`;
+        const firstRule = sec.items.find((it) => it.kind === 'rule');
+        const preview = sec.subtitle || firstRule?.nodes?.[0]?.textContent?.trim() || '';
+        return `
+          <button type="button" class="rules-chapter-card" data-rules="${escapeHtml(sec.id)}">
+            <span class="rules-chapter-media">
+              <img class="rules-chapter-bg" src="${escapeHtml(imgUrl)}" alt="" loading="lazy" decoding="async">
+            </span>
+            <span class="rules-chapter-inner">
+              <span class="rules-chapter-top">
+                <span class="rules-chapter-roman">${escapeHtml(sec.roman)}</span>
+                <span class="rules-chapter-count">${escapeHtml(pluralRu(sec.ruleCount, 'правило', 'правила', 'правил'))}</span>
+              </span>
+              <span class="rules-chapter-title">${wikiSvg(sec.icon)}<span>${escapeHtml(sec.title || sec.name)}</span></span>
+              ${preview ? `<span class="rules-chapter-preview">${escapeHtml(preview)}</span>` : ''}
+            </span>
+          </button>`;
+      }).join('');
+      homeWrap.append(grid);
+    }
+  } else {
+    const { frag } = renderRulesSectionCard(section, '');
+    el.append(frag);
+
+    const prev = idx > 0 ? rulesSections[idx - 1] : null;
+    const next = idx < rulesSections.length - 1 ? rulesSections[idx + 1] : null;
+    const nav = document.createElement('div');
+    nav.className = 'rules-sec-nav';
+    nav.innerHTML = `
+      ${prev && !prev.isHome ? `<button type="button" class="btn btn-ghost" data-rules="${escapeHtml(prev.id)}">← ${escapeHtml(prev.name)}</button>` : '<span></span>'}
+      ${next ? `<button type="button" class="btn btn-ghost" data-rules="${escapeHtml(next.id)}">${escapeHtml(next.name)} →</button>` : '<span></span>'}`;
+    el.append(nav);
+  }
+  $('#rules-scroll').scrollTop = 0;
 }
 
-function parseRules(html) {
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-  const sections = [...doc.querySelectorAll('.rules-menu-link')].map((link) => {
-    const id = (link.getAttribute('href') || '').slice(1);
-    return { id, name: link.textContent.trim(), node: doc.getElementById(id) };
-  }).filter((section) => section.node);
-  return sections.length ? sections : null;
-}
-
-async function loadRules() {
-  if (rulesSections || rulesLoading) return;
+async function loadRules(forceRefresh = false) {
+  if ((rulesSections && !forceRefresh) || rulesLoading) {
+    if (document.body.dataset.page === 'rules') renderRules();
+    return;
+  }
   rulesLoading = true;
-  renderRules();
+  const done = !rulesSections ? beginPageLoad('rules', 'Загрузка правил…') : () => {};
+  if (!rulesSections && document.body.dataset.page === 'rules') renderRules();
   try {
-    rulesSections = parseRules(await invoke('fetch_rules'));
-    rulesCurrent = rulesSections && rulesSections[0].id;
+    const parsed = parseRules(await invoke('fetch_rules'));
+    if (parsed) {
+      rulesSections = parsed;
+      if (!rulesCurrent || !rulesSections.some((s) => s.id === rulesCurrent)) {
+        rulesCurrent = rulesSections[0].id;
+      }
+    }
   } catch {
     // Следующая попытка будет при новом открытии вкладки.
   }
   rulesLoading = false;
-  renderRules();
+  done();
+  if (document.body.dataset.page === 'rules') renderRules();
 }
 
-$('#rules-list').addEventListener('click', (e) => {
-  const button = e.target.closest('[data-rules]');
-  if (!button) return;
-  rulesCurrent = button.dataset.rules;
-  renderRules();
+$('#rules-search').addEventListener('input', renderRules);
+$('#page-rules').addEventListener('click', (e) => {
+  const copyBtn = e.target.closest('[data-rule-copy]');
+  if (copyBtn) {
+    const id = copyBtn.dataset.ruleCopy;
+    const url = `${SITE}/rules#${id}`;
+    for (const r of $('#rules-article').querySelectorAll('.rules-item.is-target')) r.classList.remove('is-target');
+    copyBtn.closest('.rules-item')?.classList.add('is-target');
+    navigator.clipboard?.writeText(url).then(
+      () => toast('Ссылка на правило скопирована'),
+      () => toast(url)
+    );
+    return;
+  }
+  const secBtn = e.target.closest('[data-rules]');
+  if (secBtn) {
+    if ($('#rules-search').value) $('#rules-search').value = '';
+    rulesCurrent = secBtn.dataset.rules;
+    renderRules();
+    return;
+  }
 });
 
 /* ---------- Карта ---------- */
+
+let mapNoticeShown = false;
+
+function dismissMapNotice() {
+  const notice = $('#map-notice');
+  if (notice) notice.hidden = true;
+}
+
+$('#map-notice-ok')?.addEventListener('click', dismissMapNotice);
+$('#map-notice-close')?.addEventListener('click', dismissMapNotice);
+$('#map-notice')?.addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) dismissMapNotice();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('#map-notice')?.hidden) dismissMapNotice();
+});
 
 // Карта опрашивает сайт и держит видеопамять, во время игры это ни к чему.
 function closeMapFrame() {
@@ -1111,16 +2512,31 @@ function closeMapFrame() {
 
 $('#open-map').addEventListener('click', async () => {
   const frame = $('#map-frame');
+  showPage('map');
+  if (!mapNoticeShown) {
+    mapNoticeShown = true;
+    const notice = $('#map-notice');
+    if (notice) notice.hidden = false;
+  }
   if (!frame.src) {
+    const done = beginPageLoad('map', 'Загрузка карты…');
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      done();
+    };
     const url = await invoke('map_embed_url').catch(() => null);
     if (!url) {
+      finish();
       invoke('open_map').catch((error) => toast(error.message || String(error)));
+      showPage('home');
       return;
     }
+    frame.addEventListener('load', finish, { once: true });
+    setTimeout(finish, 12000);
     frame.src = url;
   }
-  showPage('map');
-  $('#open-map').setAttribute('aria-current', 'page');
 });
 
 /* ---------- Обновление лаунчера ---------- */
@@ -1158,20 +2574,225 @@ async function checkUpdate() {
 
 $('#update-btn').addEventListener('click', installUpdate);
 
+async function hydrateSiteCache() {
+  try {
+    const cache = await invoke('get_cached_site_data');
+    if (Array.isArray(cache.news) && cache.news.length && !news) {
+      news = cache.news;
+      renderHomeNews();
+      renderNewsFilters();
+      renderNewsList();
+    }
+    if (cache.wikiIndex?.categories && !wikiCategories) {
+      wikiCategories = cache.wikiIndex.categories;
+    }
+    if (cache.rulesHtml && !rulesSections) {
+      rulesSections = parseRules(cache.rulesHtml);
+      rulesCurrent = rulesSections && rulesSections[0].id;
+    }
+    if (cache.modsHtml && !serverModsCatalog) {
+      serverModsCatalog = parseServerModsHtml(cache.modsHtml, false);
+      const badge = $('#mods-tab-server-count');
+      if (badge && serverModsCatalog) badge.textContent = String(serverModsCatalog.total);
+      updateModsHeroMeta();
+    }
+  } catch {}
+}
+
+function prewarmSiteData() {
+  // Тихое фоновое обновление кэша через общий keep-alive пул, чтобы все вкладки открывались за 0 мс.
+  loadWiki(true);
+  loadRules(true);
+  loadServerModsCatalog(true);
+}
+
+/* ---------- История обновлений и модалка «Что нового» ---------- */
+
+let changelogData = null;
+let whatsNewPendingAck = false;
+
+const CHANGELOG_TAGS = {
+  new: { label: 'Новое', cls: 'is-new' },
+  improved: { label: 'Улучшено', cls: 'is-improved' },
+  fixed: { label: 'Исправлено', cls: 'is-fixed' },
+};
+
+const changelogDateFmt = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
+function formatChangelogDate(iso) {
+  if (!iso) return '';
+  const d = new Date(`${iso}T12:00:00`);
+  return Number.isNaN(d.getTime()) ? iso : changelogDateFmt.format(d);
+}
+
+function renderChangelogHighlights(highlights, inModal = false) {
+  if (!highlights || !highlights.length) return '';
+  return `<div class="changelog-bento">${highlights.map((h) => {
+    const tag = h.target ? 'button' : 'div';
+    const attrs = h.target
+      ? `type="button" class="changelog-feature is-link" data-changelog-go="${escapeHtml(h.target)}"${inModal ? ' data-changelog-modal="1"' : ''}`
+      : 'class="changelog-feature"';
+    return `
+      <${tag} ${attrs}>
+        ${h.image ? `<span class="changelog-feature-media"><img src="${escapeHtml(h.image)}" alt="" loading="lazy" decoding="async"></span>` : ''}
+        <span class="changelog-feature-inner">
+          <span class="changelog-feature-title">${escapeHtml(h.title)}</span>
+          <span class="changelog-feature-text">${escapeHtml(h.text)}</span>
+          ${h.cta ? `<span class="changelog-feature-cta">${escapeHtml(h.cta)} →</span>` : ''}
+        </span>
+      </${tag}>`;
+  }).join('')}</div>`;
+}
+
+function renderChangelogItems(items, compact = false) {
+  if (!items || !items.length) return '';
+  return `<ul class="changelog-items${compact ? ' is-compact' : ''}">${items.map((it) => {
+    const meta = CHANGELOG_TAGS[it.tag] || { label: it.tag, cls: '' };
+    return `<li><span class="changelog-dot ${meta.cls}" title="${escapeHtml(meta.label)}" aria-hidden="true"></span><span class="changelog-text">${escapeHtml(it.text)}</span></li>`;
+  }).join('')}</ul>`;
+}
+
+function renderChangelogPage() {
+  const list = $('#changelog-list');
+  const pill = $('#changelog-current-pill');
+  if (!list || !changelogData) return;
+  if (pill) pill.textContent = `Установлена v${changelogData.currentVersion}`;
+
+  list.innerHTML = changelogData.entries.map((entry, idx) => {
+    const isCurrent = entry.version === changelogData.currentVersion;
+    const isUpcoming = idx === 0 && !isCurrent;
+    const hasCover = Boolean(entry.cover);
+    return `
+      <article class="changelog-card${isCurrent || isUpcoming ? ' is-latest' : ''}${hasCover ? ' has-cover' : ''}">
+        ${hasCover ? `
+          <div class="changelog-card-banner">
+            <img src="${escapeHtml(entry.cover)}" alt="" loading="lazy" decoding="async">
+            <div class="changelog-card-banner-inner">
+              <div class="changelog-card-ver">
+                <span class="changelog-ver-pill">v${escapeHtml(entry.version)}</span>
+                ${isCurrent ? '<span class="changelog-state-pill">Текущая</span>' : ''}
+                ${isUpcoming ? '<span class="changelog-state-pill is-next">Следующий релиз</span>' : ''}
+                <span class="changelog-date">${escapeHtml(formatChangelogDate(entry.date))}</span>
+              </div>
+              <h2 class="changelog-card-title">${escapeHtml(entry.title)}</h2>
+              ${entry.subtitle ? `<p class="changelog-card-sub">${escapeHtml(entry.subtitle)}</p>` : ''}
+            </div>
+          </div>` : `
+          <header class="changelog-card-head">
+            <div class="changelog-card-ver">
+              <span class="changelog-ver-pill">v${escapeHtml(entry.version)}</span>
+              ${isCurrent ? '<span class="changelog-state-pill">Текущая</span>' : ''}
+            </div>
+            <span class="changelog-date">${escapeHtml(formatChangelogDate(entry.date))}</span>
+          </header>
+          <h2 class="changelog-card-title">${escapeHtml(entry.title)}</h2>`}
+        <div class="changelog-card-body">
+          ${renderChangelogHighlights(entry.highlights, false)}
+          ${entry.highlights?.length && entry.items?.length ? '<div class="changelog-more-label">Также в обновлении</div>' : ''}
+          ${renderChangelogItems(entry.items, Boolean(entry.highlights?.length))}
+        </div>
+      </article>`;
+  }).join('');
+}
+
+function collectWhatsNewEntries(data) {
+  if (!data || !data.entries.length) return [];
+  const from = data.updatedFrom;
+  if (!from) return [data.entries[0]];
+  const idx = data.entries.findIndex((e) => e.version === from);
+  if (idx > 0) return data.entries.slice(0, idx);
+  const exact = data.entries.find((e) => e.version === data.currentVersion);
+  return [exact || data.entries[0]];
+}
+
+function openWhatsNewModal(entries, { ackOnClose = false } = {}) {
+  const modal = $('#whats-new-modal');
+  if (!modal || !entries.length) return;
+  whatsNewPendingAck = ackOnClose;
+  const top = entries[0];
+  const heroBg = $('#whats-new-hero-bg');
+  const cover = top.cover || 'https://alegacy.online/uploads/cosmetics/covers/pets-960.webp';
+  if (heroBg) heroBg.src = cover;
+
+  $('#whats-new-badge').textContent = `Обновление ${top.version}`;
+  $('#whats-new-date').textContent = formatChangelogDate(top.date);
+  $('#whats-new-title').textContent = top.title;
+  const sub = $('#whats-new-sub');
+  const subText = entries.length > 1
+    ? `Собрали всё важное из ${entries.length} последних версий.`
+    : (top.subtitle || '');
+  sub.textContent = subText;
+  sub.hidden = !subText;
+
+  const multi = entries.length > 1;
+  $('#whats-new-content').innerHTML = entries.map((entry, idx) => `
+    <div class="whats-new-release">
+      ${multi && idx > 0 ? `<div class="whats-new-release-head"><span class="changelog-ver-pill">v${escapeHtml(entry.version)}</span><span>${escapeHtml(entry.title)}</span></div>` : ''}
+      ${renderChangelogHighlights(entry.highlights, true)}
+      ${entry.highlights?.length && entry.items?.length ? '<div class="changelog-more-label">Также в обновлении</div>' : ''}
+      ${renderChangelogItems(entry.items, true)}
+    </div>`).join('');
+
+  modal.showModal();
+  modal.querySelector('.whats-new-body')?.focus();
+}
+
+function acknowledgeWhatsNew() {
+  if (!whatsNewPendingAck) return;
+  whatsNewPendingAck = false;
+  if (changelogData) changelogData.updatedFrom = null;
+  invoke('mark_changelog_seen').catch(() => {});
+}
+
+document.addEventListener('click', (e) => {
+  const go = e.target.closest('[data-changelog-go]');
+  if (!go) return;
+  if (go.dataset.changelogModal) $('#whats-new-modal')?.close();
+  showPage(go.dataset.changelogGo);
+});
+
+$('#whats-new-modal')?.addEventListener('close', acknowledgeWhatsNew);
+$('#whats-new-ok')?.addEventListener('click', () => $('#whats-new-modal').close());
+$('#whats-new-close')?.addEventListener('click', () => $('#whats-new-modal').close());
+$('#whats-new-history')?.addEventListener('click', () => {
+  $('#whats-new-modal').close();
+  showPage('changelog');
+});
+$('#whats-new-modal')?.addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) e.currentTarget.close();
+});
+$('#changelog-preview-btn')?.addEventListener('click', () => {
+  if (!changelogData?.entries?.length) return;
+  openWhatsNewModal([changelogData.entries[0]], { ackOnClose: false });
+});
+
+async function loadChangelog() {
+  try {
+    changelogData = await invoke('get_changelog');
+    if (document.body.dataset.page === 'changelog') renderChangelogPage();
+    if (changelogData.updatedFrom !== null && changelogData.entries.length) {
+      setTimeout(() => {
+        if ($('#confirm-modal')?.open || $('#mod-detail-modal')?.open) return;
+        openWhatsNewModal(collectWhatsNewEntries(changelogData), { ackOnClose: true });
+      }, 380);
+    }
+  } catch {}
+}
+
 /* ---------- Старт ---------- */
 
 window.__TAURI__.app.getVersion().then((version) => {
   $('#brand-version').textContent = `v ${version}`;
 });
 spawnEmbers();
-refreshNews();
+loadChangelog();
+hydrateSiteCache().finally(() => {
+  refreshNews();
+  setTimeout(prewarmSiteData, 900);
+});
 setInterval(refreshNews, 10 * 60 * 1000);
 renderHomeNews();
 renderNewsFilters();
 renderNewsList();
-renderShopFilters();
-renderShopGrid();
-renderShopDetail();
 invoke('get_state').then((view) => {
   apply(view);
   refreshPing();
