@@ -709,9 +709,70 @@ async function launchGame() {
   }
 }
 
-$('#play-btn').addEventListener('click', () => {
-  if (!app.game.path) call('choose_game_folder');
-  else launchGame();
+async function askTelemetryConsentIfNeeded() {
+  if (app.settings.selectedServer !== 'creative') return;
+  if (app.settings.telemetryConsent != null) return;
+  const dlg = $('#telemetry-modal');
+  if (!dlg) return;
+  const choice = await new Promise((resolve) => {
+    dlg.addEventListener('close', () => resolve(dlg.returnValue || 'deny'), { once: true });
+    dlg.showModal();
+    dlg.querySelector('.modal-body')?.focus();
+  });
+  const consent = choice === 'allow' ? 'allow' : 'deny';
+  await call('update_settings', { patch: { telemetryConsent: consent } });
+}
+
+let reportModalCtx = null;
+
+function openReportModal({ title, text, serverId, reason, placeholder, submitLabel }) {
+  const dlg = $('#report-modal');
+  if (!dlg) return;
+  reportModalCtx = { serverId: serverId || app.settings.selectedServer, reason: reason || 'manual' };
+  $('#report-title').textContent = title;
+  $('#report-text').textContent = text;
+  const noteEl = $('#report-note');
+  noteEl.value = '';
+  noteEl.placeholder = placeholder || 'Например: фризит при открытии справочника или возле базы';
+  const submit = $('#report-submit');
+  submit.disabled = false;
+  submit.textContent = submitLabel || 'Отправить логи';
+  dlg.showModal();
+  dlg.querySelector('.modal-body')?.focus();
+}
+
+$('#report-cancel')?.addEventListener('click', () => $('#report-modal')?.close());
+$('#report-modal')?.addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) e.currentTarget.close();
+});
+$('#report-submit')?.addEventListener('click', async () => {
+  if (!reportModalCtx) return;
+  const submit = $('#report-submit');
+  const note = $('#report-note').value.trim();
+  submit.disabled = true;
+  submit.textContent = 'Отправляем…';
+  try {
+    await invoke('send_diagnostic_report', {
+      serverId: reportModalCtx.serverId,
+      reason: reportModalCtx.reason,
+      note: note || null,
+    });
+    $('#report-modal').close();
+    toast('Логи отправлены — спасибо!');
+  } catch (error) {
+    toast(error.message || String(error));
+    submit.disabled = false;
+    submit.textContent = 'Отправить логи';
+  }
+});
+
+$('#play-btn').addEventListener('click', async () => {
+  if (!app.game.path) {
+    call('choose_game_folder');
+    return;
+  }
+  await askTelemetryConsentIfNeeded();
+  launchGame();
 });
 
 listen('mods-progress', ({ payload }) => {
@@ -723,11 +784,16 @@ listen('mods-progress', ({ payload }) => {
 listen('game-exited', async ({ payload }) => {
   apply(await invoke('get_state'));
   if (payload.success) return;
-  confirmAction({
+  const autoNote = app.settings.telemetryConsent === 'allow'
+    ? ' Логи уже отправлены автоматически — при желании допишите комментарий и отправьте повторно.'
+    : '';
+  openReportModal({
     title: 'Игра завершилась с ошибкой',
-    text: `Подробности в журнале: ${payload.logPath}`,
-    ok: 'Понятно',
-    cancel: false,
+    text: `Подробности в журнале: ${payload.logPath}.${autoNote}`,
+    serverId: payload.server,
+    reason: 'crash',
+    placeholder: 'Что происходило перед вылетом? (необязательно)',
+    submitLabel: 'Отправить логи разработчикам',
   });
 });
 
@@ -739,6 +805,7 @@ function renderSettings() {
   document.body.classList.toggle('no-embers', !settings.embers);
   $('#embers').checked = settings.embers;
   $('#hide-on-launch').checked = settings.minimizeOnLaunch;
+  if ($('#telemetry-consent')) $('#telemetry-consent').checked = settings.telemetryConsent === 'allow';
   if ($('#dotnet-perf')) $('#dotnet-perf').checked = Boolean(settings.dotnetPerf);
   if ($('#use-optimum')) {
     const optInstalled = Boolean(optimumStatus?.installed && !optimumStatus?.needsReinstall);
@@ -780,6 +847,20 @@ $('#settings-change-path').addEventListener('click', async () => {
 });
 $('#embers').addEventListener('change', (e) => call('update_settings', { patch: { embers: e.target.checked } }));
 $('#hide-on-launch').addEventListener('change', (e) => call('update_settings', { patch: { minimizeOnLaunch: e.target.checked } }));
+$('#telemetry-consent')?.addEventListener('change', (e) =>
+  call('update_settings', { patch: { telemetryConsent: e.target.checked ? 'allow' : 'deny' } }),
+);
+$('#send-report-btn')?.addEventListener('click', () => {
+  const srv = app.servers.find((s) => s.id === app.settings.selectedServer);
+  openReportModal({
+    title: 'Отправить отчёт о лагах',
+    text: `Отправим обезличенные логи последней сессии для «${srv?.name || app.settings.selectedServer}» (FPS, фризы, видеокарта и ошибки). Личных данных и паролей в них нет.`,
+    serverId: app.settings.selectedServer,
+    reason: 'manual',
+    placeholder: 'Где и когда лагало? (необязательно)',
+    submitLabel: 'Отправить отчёт',
+  });
+});
 $('#launch-args').addEventListener('change', (e) => call('update_settings', { patch: { launchArgs: e.target.value.trim() } }));
 $('#dotnet-perf')?.addEventListener('change', async (e) => {
   const ok = await call('update_settings', { patch: { dotnetPerf: e.target.checked } });

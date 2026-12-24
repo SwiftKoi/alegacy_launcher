@@ -11,6 +11,7 @@ mod optional;
 mod paths;
 mod ping;
 mod profile;
+mod reports;
 mod screenshots;
 mod settings;
 mod siteview;
@@ -117,6 +118,7 @@ struct PublicSettings {
     embers: bool,
     dotnet_perf: bool,
     use_optimum: bool,
+    telemetry_consent: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -127,6 +129,7 @@ struct SettingsPatch {
     embers: Option<bool>,
     dotnet_perf: Option<bool>,
     use_optimum: Option<bool>,
+    telemetry_consent: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -260,6 +263,7 @@ impl AppState {
                 embers: settings.embers,
                 dotnet_perf: settings.dotnet_perf,
                 use_optimum: settings.use_optimum,
+                telemetry_consent: settings.telemetry_consent,
             },
             running_server: self.running.lock().unwrap().clone(),
         }
@@ -707,8 +711,48 @@ async fn update_settings(patch: SettingsPatch, state: State<'_, AppState>) -> Re
         if let Some(value) = patch.use_optimum {
             settings.use_optimum = value;
         }
+        if let Some(value) = patch.telemetry_consent {
+            if matches!(value.as_str(), "allow" | "deny") {
+                settings.telemetry_consent = Some(value);
+            }
+        }
     })?;
     Ok(state.view())
+}
+
+#[tauri::command]
+async fn send_diagnostic_report(
+    server_id: Option<String>,
+    reason: String,
+    note: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    let settings = state.settings.lock().unwrap().clone();
+    let server = server_id.unwrap_or_else(|| settings.selected_server.clone());
+    let game_version = settings.game_path.as_deref().and_then(|p| state.game_version(p));
+    let profile_dir = paths::profiles_dir().join(&server);
+    let user_mods_dir = paths::user_mods_dir();
+    let use_optimum = settings.use_optimum;
+    let dotnet_perf = settings.dotnet_perf;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        reports::send(&reports::ReportInput {
+            server_id: &server,
+            reason: if matches!(reason.as_str(), "auto" | "crash" | "manual") { &reason } else { "manual" },
+            launcher_version: env!("CARGO_PKG_VERSION"),
+            game_version: game_version.as_deref(),
+            use_optimum,
+            dotnet_perf,
+            session_duration_sec: None,
+            exit_success: None,
+            note: note.as_deref(),
+            profile_dir: &profile_dir,
+            user_mods_dir: &user_mods_dir,
+        })
+    })
+    .await
+    .map_err(|error| AppError::new("report", error.to_string()))?
+    .map_err(message_error("report"))
 }
 
 #[tauri::command]
@@ -1029,17 +1073,46 @@ async fn launch(app: AppHandle, state: State<'_, AppState>) -> Result<AppView, A
     let started = Instant::now();
     let watcher = app.clone();
     let main_log = logs.join("client-main.log");
+    let report_profile = profile.clone();
+    let report_user_mods = paths::user_mods_dir();
+    let report_game_version = game::detect_version_fast(&game_dir);
+    let report_optimum = settings.use_optimum;
+    let report_dotnet = settings.dotnet_perf;
     thread::spawn(move || {
         let success = child.wait().map(|status| status.success()).unwrap_or(false);
-        *watcher.state::<AppState>().running.lock().unwrap() = None;
+        let duration_sec = started.elapsed().as_secs();
+        let consent = {
+            let st = watcher.state::<AppState>();
+            *st.running.lock().unwrap() = None;
+            let val = st.settings.lock().unwrap().telemetry_consent.clone();
+            val
+        };
         if let Some(window) = &window {
             let _ = window.unminimize();
         }
-        let log = if started.elapsed().as_secs() < QUICK_EXIT_SECONDS { output_path } else { main_log };
+        let log = if duration_sec < QUICK_EXIT_SECONDS { output_path } else { main_log };
+        let server_id = server.id;
         let _ = watcher.emit(
             "game-exited",
-            GameExited { server: server.id, success, log_path: log.to_string_lossy().into_owned() },
+            GameExited { server: server_id.clone(), success, log_path: log.to_string_lossy().into_owned() },
         );
+        // Если игрок дал согласие — тихо отправляем диагностику после сессии (или при вылете).
+        if consent.as_deref() == Some("allow") && (duration_sec >= 5 || !success) {
+            let reason = if success { "auto" } else { "crash" };
+            let _ = reports::send(&reports::ReportInput {
+                server_id: &server_id,
+                reason,
+                launcher_version: env!("CARGO_PKG_VERSION"),
+                game_version: report_game_version.as_deref(),
+                use_optimum: report_optimum,
+                dotnet_perf: report_dotnet,
+                session_duration_sec: Some(duration_sec),
+                exit_success: Some(success),
+                note: None,
+                profile_dir: &report_profile,
+                user_mods_dir: &report_user_mods,
+            });
+        }
     });
 
     Ok(state.view())
@@ -1158,6 +1231,7 @@ fn main() {
             fetch_server_mods,
             open_url,
             set_server_password,
+            send_diagnostic_report,
             launch
         ])
         // Окно карты не должно держать лаунчер открытым после закрытия главного окна.

@@ -15,6 +15,8 @@ pub struct Settings {
     pub embers: bool,
     pub dotnet_perf: bool,
     pub use_optimum: bool,
+    /// `None` — ещё не спрашивали, `Some("allow")` — авто-отправка логов после игры, `Some("deny")` — отказ.
+    pub telemetry_consent: Option<String>,
     pub last_seen_version: Option<String>,
     pub server_passwords: HashMap<String, String>,
     pub server_addresses: HashMap<String, String>,
@@ -32,6 +34,7 @@ impl Default for Settings {
             embers: true,
             dotnet_perf: false,
             use_optimum: false,
+            telemetry_consent: None,
             last_seen_version: None,
             server_passwords: HashMap::new(),
             server_addresses: HashMap::new(),

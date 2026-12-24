@@ -210,10 +210,21 @@
 
           <div class="setting">
             <div class="setting-text">
-              <span class="setting-label">Логи игры</span>
-              <span class="setting-hint">Пригодятся, если игра вылетает или не заходит на сервер. Откроется папка выбранного сервера.</span>
+              <label class="setting-label" for="telemetry-consent">Автоматически отправлять логи производительности</label>
+              <span class="setting-hint">После закрытия игры отправляет обезличенные логи FPS, фризов и вылетов. Без личных данных и паролей.</span>
             </div>
-            <button class="btn btn-ghost" id="open-logs">Открыть папку</button>
+            <input type="checkbox" class="toggle" id="telemetry-consent">
+          </div>
+
+          <div class="setting">
+            <div class="setting-text">
+              <span class="setting-label">Логи игры и отчёт о лагах</span>
+              <span class="setting-hint">Откройте папку выбранного сервера или отправьте нам логи последней сессии в один клик.</span>
+            </div>
+            <div class="setting-actions">
+              <button type="button" class="btn btn-ghost" id="send-report-btn">Отправить отчёт</button>
+              <button type="button" class="btn btn-ghost" id="open-logs">Открыть папку</button>
+            </div>
           </div>
 
           <div class="setting">
@@ -438,6 +449,32 @@
       </button>
     </div>
   </footer>
+
+  <!-- Согласие на отправку логов производительности -->
+  <dialog class="modal" id="telemetry-modal" aria-labelledby="telemetry-title">
+    <form method="dialog" class="modal-body" tabindex="-1">
+      <h2 id="telemetry-title">Поможете ускорить игру?</h2>
+      <p class="modal-text">После закрытия игры лаунчер может автоматически отправлять нам обезличенные логи производительности и вылетов (FPS, фризы, видеокарта и ошибки). Личных данных и паролей там нет — можно выключить в любой момент в Настройках.</p>
+      <div class="modal-actions">
+        <button type="submit" value="deny" class="btn btn-ghost">Не отправлять</button>
+        <button type="submit" value="allow" class="btn btn-primary">Да, помогать с тестами</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Отправка отчёта о лагах или вылете -->
+  <dialog class="modal" id="report-modal" aria-labelledby="report-title">
+    <div class="modal-body" tabindex="-1">
+      <h2 id="report-title">Отправить отчёт о лагах</h2>
+      <p class="modal-text" id="report-text"></p>
+      <label class="field-label" for="report-note">Комментарий (необязательно)</label>
+      <input type="text" class="input report-note-input" id="report-note" maxlength="300" placeholder="Например: фризит при открытии справочника или возле базы" autocomplete="off">
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="report-cancel">Закрыть</button>
+        <button type="button" class="btn btn-primary" id="report-submit">Отправить логи</button>
+      </div>
+    </div>
+  </dialog>
 
   <!-- Подтверждение -->
   <dialog class="modal" id="confirm-modal" aria-labelledby="confirm-title">
