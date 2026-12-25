@@ -532,9 +532,30 @@ fn stage_runtime_with_patcher(
     Ok(state)
 }
 
+/// Преобразует путь в абсолютный и снимает Windows-префикс `\\?\` (который добавляет
+/// `fs::canonicalize`): внешние .NET-утилиты вроде `optimum.exe` клеят к `--game-dir`
+/// относительные пути с прямым слэшем (`.optimum/manifest.json`), а Win32 запрещает `/`
+/// внутри verbatim-путей `\\?\...`.
+fn clean_external_path(path: &Path) -> PathBuf {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    strip_windows_verbatim(&resolved)
+}
+
+fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    if let Some(s) = path.to_str() {
+        if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        if let Some(local) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(local);
+        }
+    }
+    path.to_path_buf()
+}
+
 fn run_optimum_patcher(staging: &Path, overlay_dir: &Path) -> Result<(), String> {
-    let staging_abs = fs::canonicalize(staging).unwrap_or_else(|_| staging.to_path_buf());
-    let overlay_abs = fs::canonicalize(overlay_dir).unwrap_or_else(|_| overlay_dir.to_path_buf());
+    let staging_abs = clean_external_path(staging);
+    let overlay_abs = clean_external_path(overlay_dir);
     let cli = overlay_abs.join(game::OPTIMUM_EXECUTABLE);
 
     let mut cmd = Command::new(&cli);
@@ -1157,5 +1178,21 @@ mod tests {
         let archive = enc.finish().unwrap();
         assert!(extract_overlay(&archive, root.path()).is_err());
         assert!(!root.path().join("../evil").exists());
+    }
+
+    #[test]
+    fn strips_windows_verbatim_prefix_for_external_cli() {
+        assert_eq!(
+            strip_windows_verbatim(Path::new(r"\\?\C:\Users\Player\AppData\Roaming\Alegacy\optimum\runtime.staging")),
+            PathBuf::from(r"C:\Users\Player\AppData\Roaming\Alegacy\optimum\runtime.staging")
+        );
+        assert_eq!(
+            strip_windows_verbatim(Path::new(r"\\?\UNC\server\share\optimum")),
+            PathBuf::from(r"\\server\share\optimum")
+        );
+        assert_eq!(
+            strip_windows_verbatim(Path::new("/home/user/.local/share/Alegacy/optimum")),
+            PathBuf::from("/home/user/.local/share/Alegacy/optimum")
+        );
     }
 }
