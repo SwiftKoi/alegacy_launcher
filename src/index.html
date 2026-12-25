@@ -229,10 +229,13 @@
 
           <div class="setting">
             <div class="setting-text">
-              <span class="setting-label">История обновлений</span>
-              <span class="setting-hint">Список изменений всех версий лаунчера.</span>
+              <span class="setting-label">Обновления лаунчера</span>
+              <span class="setting-hint" id="settings-update-hint">Проверяются автоматически при запуске.</span>
             </div>
-            <button type="button" class="btn btn-ghost" data-target="changelog">Открыть</button>
+            <div class="setting-actions">
+              <button type="button" class="btn btn-ghost" id="settings-update-btn">Проверить</button>
+              <button type="button" class="btn btn-ghost" data-target="changelog">История</button>
+            </div>
           </div>
 
           <div class="setting">
@@ -516,11 +519,16 @@
       <ol class="mod-detail-steps" id="mod-detail-steps" hidden></ol>
       <div class="mod-detail-tags" id="mod-detail-tags"></div>
       <div class="modal-actions mod-detail-actions">
-        <button type="button" class="btn btn-ghost mod-detail-left-btn" id="mod-detail-logs" hidden>Папка логов</button>
-        <button type="button" class="btn btn-danger mod-detail-left-btn" id="mod-detail-remove" hidden>Удалить</button>
-        <button type="button" class="btn btn-ghost" id="mod-detail-dismiss">Закрыть</button>
-        <button type="button" class="btn btn-primary" id="mod-detail-install" hidden>Установить</button>
-        <a class="btn btn-primary" id="mod-detail-link" href="#" hidden>Открыть на ModDB ↗</a>
+        <div class="mod-detail-actions-left">
+          <button type="button" class="btn btn-danger" id="mod-detail-remove" hidden>Удалить</button>
+          <button type="button" class="btn btn-ghost" id="mod-detail-logs" hidden>Папка логов</button>
+          <a class="btn btn-ghost" id="mod-detail-ext" href="#" hidden>ModDB ↗</a>
+        </div>
+        <div class="mod-detail-actions-right">
+          <button type="button" class="btn btn-ghost" id="mod-detail-dismiss">Закрыть</button>
+          <button type="button" class="btn btn-primary" id="mod-detail-install" hidden>Установить</button>
+          <a class="btn btn-primary" id="mod-detail-link" href="#" hidden>Открыть на ModDB ↗</a>
+        </div>
       </div>
     </div>
   </dialog>
@@ -547,6 +555,32 @@
       </footer>
     </div>
   </dialog>
+
+  <!-- Ненавязчивая плашка загрузки/установки обновления лаунчера -->
+  <aside class="update-banner" id="update-banner" aria-live="polite" hidden>
+    <div class="update-banner-head">
+      <strong class="update-banner-title" id="update-banner-title">Обновление лаунчера</strong>
+      <button type="button" class="update-banner-close" id="update-banner-close" aria-label="Скрыть">×</button>
+    </div>
+    <p class="update-banner-sub" id="update-banner-sub"></p>
+    <div class="update-banner-progress" id="update-banner-progress" hidden>
+      <div class="update-banner-bar"><span id="update-banner-fill"></span></div>
+      <span class="update-banner-meta" id="update-banner-meta"></span>
+    </div>
+    <div class="update-banner-actions" id="update-banner-actions" hidden>
+      <button type="button" class="btn btn-ghost" id="update-banner-later">Позже</button>
+      <button type="button" class="btn btn-primary" id="update-banner-install">Перезапустить и обновить</button>
+    </div>
+  </aside>
+
+  <!-- Оверлей на время установки обновления -->
+  <div class="update-overlay" id="update-overlay" hidden>
+    <div class="update-overlay-card">
+      <div class="page-loader-spin" aria-hidden="true"></div>
+      <strong id="update-overlay-title">Устанавливаем обновление…</strong>
+      <p>Лаунчер перезапустится автоматически.</p>
+    </div>
+  </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 

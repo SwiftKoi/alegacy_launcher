@@ -208,6 +208,8 @@ struct AppState {
     changelog: Vec<ChangelogEntry>,
     updated_from: Mutex<Option<String>>,
     checking_update: AtomicBool,
+    update_status: Mutex<updates::UpdateStatus>,
+    #[cfg_attr(debug_assertions, allow(dead_code))]
     ready_update: Mutex<Option<updates::Ready>>,
     running: Mutex<Option<String>>,
     /// Версию узнаём запуском игры, поэтому запоминаем её для текущей папки.
@@ -349,46 +351,138 @@ struct UserModsView {
     optional: Vec<optional::OptionalMod>,
 }
 
-/// Сбой сети или подписи не мешает играть: лаунчер просто остаётся на своей версии.
+fn set_update_status(app: &AppHandle, state: &AppState, status: updates::UpdateStatus) {
+    *state.update_status.lock().unwrap() = status.clone();
+    let _ = app.emit("update-state", status);
+}
+
 #[tauri::command]
-async fn check_update(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, AppError> {
-    if cfg!(debug_assertions) {
-        return Ok(None);
-    }
-    if let Some((update, _)) = state.ready_update.lock().unwrap().as_ref() {
-        return Ok(Some(update.version.clone()));
-    }
-    if state.checking_update.swap(true, Ordering::SeqCst) {
-        return Ok(None);
-    }
-    let result = updates::fetch(&app).await;
-    state.checking_update.store(false, Ordering::SeqCst);
-    match result {
-        Ok(Some(ready)) => {
-            let version = ready.0.version.clone();
-            *state.ready_update.lock().unwrap() = Some(ready);
-            Ok(Some(version))
+fn get_update_state(state: State<'_, AppState>) -> updates::UpdateStatus {
+    state.update_status.lock().unwrap().clone()
+}
+
+/// Проверяет и в фоне скачивает обновление лаунчера, отправляя события `update-state`.
+/// При фоновой проверке (`manual = false`) сетевые ошибки не мешают играть; при ручной — показываются в UI.
+#[tauri::command]
+async fn check_update(manual: Option<bool>, app: AppHandle, state: State<'_, AppState>) -> Result<updates::UpdateStatus, AppError> {
+    let manual = manual.unwrap_or(false);
+    #[cfg(debug_assertions)]
+    {
+        let simulate = std::env::var_os("ALEGACY_SIMULATE_UPDATE").is_some();
+        if !manual && !simulate {
+            return Ok(updates::UpdateStatus::idle());
         }
-        Ok(None) => Ok(None),
-        Err(error) => {
-            eprintln!("обновление лаунчера: {error}");
-            Ok(None)
+        if state.checking_update.swap(true, Ordering::SeqCst) {
+            return Ok(state.update_status.lock().unwrap().clone());
         }
+        let demo_app = app.clone();
+        set_update_status(&app, &state, updates::UpdateStatus::checking());
+        tauri::async_runtime::spawn(async move {
+            tauri::async_runtime::spawn_blocking(|| thread::sleep(std::time::Duration::from_millis(600))).await.ok();
+            let total: u64 = 82 * 1024 * 1024;
+            let ver = "0.3.3".to_string();
+            for step in 0..=16u64 {
+                let st = demo_app.state::<AppState>();
+                let status = if step < 16 {
+                    updates::UpdateStatus::downloading(ver.clone(), total * step / 16, total)
+                } else {
+                    updates::UpdateStatus::ready(ver.clone(), total)
+                };
+                set_update_status(&demo_app, &st, status);
+                if step < 16 {
+                    tauri::async_runtime::spawn_blocking(|| thread::sleep(std::time::Duration::from_millis(220))).await.ok();
+                }
+            }
+            demo_app.state::<AppState>().checking_update.store(false, Ordering::SeqCst);
+        });
+        return Ok(updates::UpdateStatus::checking());
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        if let Some((update, bytes)) = state.ready_update.lock().unwrap().as_ref() {
+            let ready = updates::UpdateStatus::ready(update.version.clone(), bytes.len() as u64);
+            set_update_status(&app, &state, ready.clone());
+            return Ok(ready);
+        }
+        if state.checking_update.swap(true, Ordering::SeqCst) {
+            return Ok(state.update_status.lock().unwrap().clone());
+        }
+        set_update_status(&app, &state, updates::UpdateStatus::checking());
+
+        let emitter = app.clone();
+        let result = updates::fetch(&app, move |status| {
+            let st = emitter.state::<AppState>();
+            set_update_status(&emitter, &st, status);
+        })
+        .await;
+        state.checking_update.store(false, Ordering::SeqCst);
+
+        let final_status = match result {
+            Ok(Some(ready)) => {
+                let version = ready.0.version.clone();
+                let total = ready.1.len() as u64;
+                *state.ready_update.lock().unwrap() = Some(ready);
+                updates::UpdateStatus::ready(version, total)
+            }
+            Ok(None) => updates::UpdateStatus::up_to_date(),
+            Err(error) => {
+                eprintln!("обновление лаунчера: {error}");
+                if manual {
+                    updates::UpdateStatus::error(None, format!("Не удалось проверить обновления: {error}"))
+                } else {
+                    updates::UpdateStatus::idle()
+                }
+            }
+        };
+        set_update_status(&app, &state, final_status.clone());
+        Ok(final_status)
     }
 }
 
 #[tauri::command]
 async fn install_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
-    require_game_closed(&state)?;
-    let ready = state.ready_update.lock().unwrap().take();
-    let Some((update, bytes)) = ready else {
-        return Err(AppError::new("no_update", "Обновление не найдено"));
-    };
-    if let Err(error) = update.install(&bytes) {
-        *state.ready_update.lock().unwrap() = Some((update, bytes));
-        return Err(AppError::new("update_failed", error.to_string()));
+    #[cfg(debug_assertions)]
+    {
+        let ver = state
+            .update_status
+            .lock()
+            .unwrap()
+            .version
+            .clone()
+            .unwrap_or_else(|| "0.3.3".into());
+        set_update_status(&app, &state, updates::UpdateStatus::installing(ver));
+        tauri::async_runtime::spawn_blocking(|| thread::sleep(std::time::Duration::from_millis(1600))).await.ok();
+        set_update_status(&app, &state, updates::UpdateStatus::up_to_date());
+        return Ok(());
     }
-    app.restart()
+    #[cfg(not(debug_assertions))]
+    {
+        require_game_closed(&state)?;
+        let ready = state.ready_update.lock().unwrap().take();
+        let Some((update, bytes)) = ready else {
+            return Err(AppError::new("no_update", "Обновление ещё не загружено"));
+        };
+        let version = update.version.clone();
+        set_update_status(&app, &state, updates::UpdateStatus::installing(version.clone()));
+        // Даём WebView кадр на отрисовку оверлея установки перед синхронной заменой бинарника/NSIS.
+        tauri::async_runtime::spawn_blocking(|| thread::sleep(std::time::Duration::from_millis(120))).await.ok();
+
+        let install_res = tauri::async_runtime::spawn_blocking(move || {
+            let res = update.install(&bytes);
+            (update, bytes, res)
+        })
+        .await
+        .map_err(|error| AppError::new("update_failed", error.to_string()))?;
+
+        let (update, bytes, res) = install_res;
+        if let Err(error) = res {
+            let msg = error.to_string();
+            *state.ready_update.lock().unwrap() = Some((update, bytes));
+            set_update_status(&app, &state, updates::UpdateStatus::error(Some(version), msg.clone()));
+            return Err(AppError::new("update_failed", msg));
+        }
+        app.restart()
+    }
 }
 
 #[tauri::command]
@@ -1184,6 +1278,7 @@ fn main() {
             changelog,
             updated_from: Mutex::new(updated_from),
             checking_update: AtomicBool::new(false),
+            update_status: Mutex::new(updates::UpdateStatus::idle()),
             ready_update: Mutex::new(None),
             running: Mutex::new(None),
             version: Mutex::new(None),
@@ -1203,6 +1298,7 @@ fn main() {
             map_embed_url,
             cosmetics_embed_url,
             open_map,
+            get_update_state,
             check_update,
             install_update,
             list_screenshots,

@@ -1785,17 +1785,169 @@ input[type="range"]::-webkit-slider-thumb {
   white-space: nowrap;
   padding: 3px 10px;
   border: 1px solid var(--ember);
-  border-radius: 4px;
+  border-radius: 999px;
   background: var(--ember);
   color: #1a0c08;
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
 
-.update-btn:hover { filter: brightness(1.15); }
+.update-btn.is-downloading {
+  background: rgba(255, 179, 87, 0.14);
+  border-color: rgba(255, 179, 87, 0.45);
+  color: #ffe2ad;
+}
+
+.update-btn:hover { filter: brightness(1.12); }
 .update-btn:disabled { opacity: 0.6; cursor: default; }
+
+.new-year .update-btn {
+  background: #38a8ee;
+  border-color: #6bc8ff;
+  color: #061322;
+}
+
+.new-year .update-btn.is-downloading {
+  background: rgba(56, 168, 238, 0.18);
+  border-color: rgba(131, 220, 255, 0.45);
+  color: #cbeeff;
+}
+
+.update-banner {
+  position: fixed;
+  right: 22px;
+  bottom: calc(var(--dock-h) + 16px);
+  z-index: 40;
+  width: 340px;
+  max-width: calc(100vw - 44px);
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 179, 87, 0.34);
+  background: rgba(20, 14, 30, 0.96);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.62);
+  color: var(--bone);
+}
+
+.update-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.update-banner-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.update-banner-close {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dust);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.update-banner-close:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+
+.update-banner-sub {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: rgba(255, 228, 186, 0.78);
+}
+
+.update-banner-progress {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.update-banner-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.update-banner-bar span {
+  display: block;
+  height: 100%;
+  width: 0%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--ember), #ffd180);
+  transition: width 160ms linear;
+}
+
+.update-banner-meta {
+  font-size: 12px;
+  color: var(--dust);
+  font-variant-numeric: tabular-nums;
+}
+
+.update-banner-actions {
+  margin-top: 12px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.update-banner-actions .btn {
+  height: 32px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.update-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  background: rgba(8, 6, 14, 0.78);
+}
+
+.update-overlay[hidden] { display: none; }
+
+.update-overlay-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 26px 34px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 179, 87, 0.28);
+  background: rgba(20, 14, 30, 0.97);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+  text-align: center;
+}
+
+.update-overlay-card strong { font-size: 16px; color: #fff; }
+.update-overlay-card p { margin: 0; font-size: 13px; color: var(--dust); }
+
+.new-year .update-banner {
+  background: rgba(10, 20, 38, 0.96);
+  border-color: rgba(131, 220, 255, 0.36);
+}
+
+.new-year .update-banner-bar span {
+  background: linear-gradient(90deg, #38a8ee, #9be4ff);
+}
+
+.new-year .update-overlay-card {
+  background: rgba(10, 20, 38, 0.97);
+  border-color: rgba(131, 220, 255, 0.32);
+}
 
 /* ---------- Вики (Lanternlight Codex) ---------- */
 
@@ -4531,7 +4683,7 @@ html:not(.new-year) .winter-only,
 
 /* Модалка деталей мода */
 .mod-detail-modal {
-  width: min(540px, calc(100vw - 48px));
+  width: min(560px, calc(100vw - 48px));
   padding: 0;
   border-radius: 14px;
   border: 1px solid rgba(255, 228, 186, 0.18);
@@ -4627,10 +4779,28 @@ html:not(.new-year) .winter-only,
 
 .mod-detail-actions {
   margin-top: 16px;
+  display: flex;
+  flex-wrap: nowrap;
+  justify-content: space-between;
   align-items: center;
+  gap: 10px;
 }
 
-.mod-detail-left-btn { margin-right: auto; order: -1; }
+.mod-detail-actions-left,
+.mod-detail-actions-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mod-detail-actions-right {
+  margin-left: auto;
+}
+
+.mod-detail-actions .btn {
+  white-space: nowrap;
+}
+
 .mod-detail-actions a { text-decoration: none; }
 
 /* Зимняя тема для Модов */

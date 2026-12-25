@@ -25,6 +25,7 @@ function apply(view) {
   renderServers();
   renderDock();
   renderSettings();
+  renderUpdateUI();
 }
 
 async function call(command, args) {
@@ -1119,7 +1120,7 @@ function buildAllAddons() {
         'В любой момент можно выключить или полностью удалить без переустановки игры.',
         'Работает только с официальным клиентом Vintage Story на Windows x64 и Linux x64.',
       ],
-      icon: 'https://raw.githubusercontent.com/StratumServer/Optimum/main/logo.svg',
+      icon: 'https://alegacy.online/launcher/optimum/logo.svg',
       url: 'https://mods.vintagestory.at/optimum',
       installed: optEnabled,
       optStatus: opt,
@@ -1420,16 +1421,17 @@ function openOptionalDetail(id) {
       instBtn.textContent = item.updateAvailable ? 'Обновить' : item.installed ? 'Установлен' : 'Установить';
     }
   }
-  const link = $('#mod-detail-link');
-  if (link) {
+  const extLink = $('#mod-detail-ext');
+  if (extLink) {
     if (item.url) {
-      link.href = item.url;
-      link.className = 'btn btn-ghost mod-detail-left-btn';
-      link.hidden = false;
+      extLink.href = item.url;
+      extLink.hidden = false;
     } else {
-      link.hidden = true;
+      extLink.hidden = true;
     }
   }
+  const link = $('#mod-detail-link');
+  if (link) link.hidden = true;
 
   modal.showModal();
   modal.querySelector('.mod-detail-body')?.focus();
@@ -1706,10 +1708,12 @@ function openModDetail(id) {
   tagsEl.innerHTML = mod.tags.map((t) => `<span class="smod-tag">${escapeHtml(t)}</span>`).join('');
   tagsEl.hidden = mod.tags.length === 0;
 
+  const extLink = $('#mod-detail-ext');
+  if (extLink) extLink.hidden = true;
+
   const link = $('#mod-detail-link');
   if (mod.url) {
     link.href = mod.url;
-    link.className = 'btn btn-primary';
     link.hidden = false;
   } else {
     link.hidden = true;
@@ -1788,12 +1792,14 @@ $('#mod-detail-install')?.addEventListener('click', async (e) => {
 $('#mod-detail-modal')?.addEventListener('click', (e) => {
   if (e.target === e.currentTarget) e.currentTarget.close();
 });
-$('#mod-detail-link')?.addEventListener('click', (e) => {
-  e.preventDefault();
-  if (e.currentTarget.href && e.currentTarget.href.startsWith('https://')) {
-    invoke('open_url', { url: e.currentTarget.href }).catch((err) => toast(err.message || String(err)));
-  }
-});
+for (const el of [$('#mod-detail-link'), $('#mod-detail-ext')]) {
+  el?.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (e.currentTarget.href && e.currentTarget.href.startsWith('https://')) {
+      invoke('open_url', { url: e.currentTarget.href }).catch((err) => toast(err.message || String(err)));
+    }
+  });
+}
 
 $('#mods-add').addEventListener('click', () => userModsAction('add_user_mod'));
 $('#optional-mods').addEventListener('click', async (e) => {
@@ -2930,38 +2936,181 @@ $('#open-map').addEventListener('click', async () => {
 
 /* ---------- Обновление лаунчера ---------- */
 
-let updateOffered = null;
+let updateState = { phase: 'idle', version: null, downloaded: 0, total: 0, error: null };
+let updateDismissedPhase = null; // '<phase>:<version>'
+
+function formatMb(bytes) {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+}
+
+function renderUpdateUI() {
+  const st = updateState;
+  const ver = st.version || '';
+  const pct = st.total > 0 ? Math.min(100, Math.round((st.downloaded / st.total) * 100)) : 0;
+
+  // 1) Кнопка-пилюля в шапке
+  const btn = $('#update-btn');
+  if (btn) {
+    if (st.phase === 'downloading') {
+      btn.hidden = false;
+      btn.disabled = false;
+      btn.classList.add('is-downloading');
+      btn.textContent = st.total > 0 ? `↓ v${ver} · ${pct}%` : `↓ v${ver}…`;
+      btn.title = 'Показать загрузку обновления';
+    } else if (st.phase === 'ready') {
+      btn.hidden = false;
+      btn.disabled = false;
+      btn.classList.remove('is-downloading');
+      btn.textContent = `↻ Обновить до v${ver}`;
+      btn.title = 'Установить обновление и перезапустить лаунчер';
+    } else if (st.phase === 'installing') {
+      btn.hidden = false;
+      btn.disabled = true;
+      btn.classList.remove('is-downloading');
+      btn.textContent = 'Установка…';
+    } else {
+      btn.hidden = true;
+    }
+  }
+
+  // 2) Ненавязчивая плашка в правом нижнем углу (не перебивает клики)
+  const banner = $('#update-banner');
+  if (banner) {
+    const key = `${st.phase}:${ver}`;
+    const dismissed = updateDismissedPhase === key;
+    const busyGame = Boolean(app?.runningServer || modSync);
+    const show = (st.phase === 'downloading' || st.phase === 'ready') && !dismissed && !busyGame;
+    banner.hidden = !show;
+    if (show) {
+      const titleEl = $('#update-banner-title');
+      const subEl = $('#update-banner-sub');
+      const progEl = $('#update-banner-progress');
+      const fillEl = $('#update-banner-fill');
+      const metaEl = $('#update-banner-meta');
+      const actionsEl = $('#update-banner-actions');
+      if (st.phase === 'downloading') {
+        titleEl.textContent = `Доступно обновление v${ver}`;
+        subEl.textContent = 'Скачиваем в фоне — можно спокойно пользоваться лаунчером.';
+        progEl.hidden = false;
+        actionsEl.hidden = true;
+        fillEl.style.width = st.total > 0 ? `${pct}%` : '22%';
+        metaEl.textContent = st.total > 0
+          ? `${pct}% · ${formatMb(st.downloaded)} из ${formatMb(st.total)}`
+          : 'Подключаемся к серверу…';
+      } else {
+        titleEl.textContent = `Обновление v${ver} готово`;
+        subEl.textContent = 'Установится за пару секунд, лаунчер перезапустится сам.';
+        progEl.hidden = true;
+        actionsEl.hidden = false;
+      }
+    }
+  }
+
+  // 3) Оверлей на время самой установки
+  const overlay = $('#update-overlay');
+  if (overlay) {
+    overlay.hidden = st.phase !== 'installing';
+    if (st.phase === 'installing') {
+      $('#update-overlay-title').textContent = ver ? `Устанавливаем обновление v${ver}…` : 'Устанавливаем обновление…';
+    }
+  }
+
+  // 4) Статус и кнопка в Настройках
+  const hint = $('#settings-update-hint');
+  const setBtn = $('#settings-update-btn');
+  if (hint && setBtn) {
+    if (st.phase === 'checking') {
+      hint.textContent = 'Проверяем наличие новой версии…';
+      setBtn.disabled = true;
+      setBtn.textContent = 'Проверка…';
+    } else if (st.phase === 'downloading') {
+      hint.textContent = st.total > 0
+        ? `Загружается v${ver} — ${pct}% (${formatMb(st.downloaded)} из ${formatMb(st.total)})`
+        : `Загружается v${ver}…`;
+      setBtn.disabled = true;
+      setBtn.textContent = `${pct}%`;
+    } else if (st.phase === 'ready') {
+      hint.textContent = `Версия v${ver} скачана и готова к установке.`;
+      setBtn.disabled = false;
+      setBtn.textContent = `Обновить до v${ver}`;
+    } else if (st.phase === 'installing') {
+      hint.textContent = `Устанавливаем v${ver}…`;
+      setBtn.disabled = true;
+      setBtn.textContent = 'Установка…';
+    } else if (st.phase === 'up_to_date') {
+      hint.textContent = 'Установлена последняя версия лаунчера.';
+      setBtn.disabled = false;
+      setBtn.textContent = 'Проверить';
+    } else if (st.phase === 'error') {
+      hint.textContent = st.error || 'Не удалось проверить обновления.';
+      setBtn.disabled = false;
+      setBtn.textContent = 'Повторить';
+    } else {
+      hint.textContent = 'Проверяются автоматически при запуске.';
+      setBtn.disabled = false;
+      setBtn.textContent = 'Проверить';
+    }
+  }
+}
 
 async function installUpdate() {
-  const btn = $('#update-btn');
-  btn.disabled = true;
+  if (updateState.phase !== 'ready') return;
   try {
     await invoke('install_update');
   } catch (error) {
     toast(error.message || String(error));
-    btn.disabled = false;
   }
 }
 
-async function checkUpdate() {
-  const version = await invoke('check_update').catch(() => null);
-  if (!version) return;
-  const btn = $('#update-btn');
-  btn.textContent = `Обновить до ${version}`;
-  btn.hidden = false;
-  // Окно показывается один раз. Если игра запущена, предложим при следующей проверке.
-  if (version === updateOffered || app.runningServer || modSync || $('#confirm-modal').open) return;
-  updateOffered = version;
-  const ok = await confirmAction({
-    title: 'Вышло обновление лаунчера',
-    text: `Версия ${version} уже скачана. Лаунчер установит её и перезапустится.`,
-    ok: 'Обновить',
-    cancel: 'Позже',
-  });
-  if (ok) installUpdate();
+async function checkUpdate(manual = false) {
+  try {
+    const st = await invoke('check_update', { manual });
+    if (st) {
+      updateState = st;
+      renderUpdateUI();
+    }
+    if (manual && st?.phase === 'up_to_date') {
+      toast('У вас уже последняя версия лаунчера');
+    } else if (manual && st?.phase === 'error' && st.error) {
+      toast(st.error);
+    }
+  } catch (error) {
+    if (manual) toast(error.message || String(error));
+  }
 }
 
-$('#update-btn').addEventListener('click', installUpdate);
+listen('update-state', ({ payload }) => {
+  if (!payload) return;
+  const prevPhase = updateState.phase;
+  updateState = payload;
+  // Если баннер скрыли во время скачивания — один раз покажем его снова, когда загрузка дошла до 100%.
+  if (prevPhase === 'downloading' && payload.phase === 'ready') {
+    updateDismissedPhase = null;
+  }
+  renderUpdateUI();
+});
+
+$('#update-btn')?.addEventListener('click', () => {
+  if (updateState.phase === 'ready') {
+    installUpdate();
+  } else if (updateState.phase === 'downloading') {
+    updateDismissedPhase = null;
+    renderUpdateUI();
+  }
+});
+$('#update-banner-install')?.addEventListener('click', installUpdate);
+$('#update-banner-later')?.addEventListener('click', () => {
+  updateDismissedPhase = `${updateState.phase}:${updateState.version || ''}`;
+  renderUpdateUI();
+});
+$('#update-banner-close')?.addEventListener('click', () => {
+  updateDismissedPhase = `${updateState.phase}:${updateState.version || ''}`;
+  renderUpdateUI();
+});
+$('#settings-update-btn')?.addEventListener('click', () => {
+  if (updateState.phase === 'ready') installUpdate();
+  else checkUpdate(true);
+});
 
 async function hydrateSiteCache() {
   try {
@@ -3083,14 +3232,20 @@ function renderChangelogPage() {
   }).join('');
 }
 
+function cmpSemver(a, b) {
+  const pa = String(a || '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
+}
+
 function collectWhatsNewEntries(data) {
   if (!data || !data.entries.length) return [];
   const from = data.updatedFrom;
   if (!from) return [data.entries[0]];
-  const idx = data.entries.findIndex((e) => e.version === from);
-  if (idx > 0) return data.entries.slice(0, idx);
-  const exact = data.entries.find((e) => e.version === data.currentVersion);
-  return [exact || data.entries[0]];
+  return data.entries.filter((e) => cmpSemver(e.version, from) > 0);
 }
 
 function openWhatsNewModal(entries, { ackOnClose = false } = {}) {

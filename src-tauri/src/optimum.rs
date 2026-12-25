@@ -22,6 +22,7 @@ use tar::Archive;
 
 use crate::{game, profile};
 
+const MIRROR_INDEX_URL: &str = "https://alegacy.online/launcher/optimum/index.json";
 const RELEASES_API: &str = "https://api.github.com/repos/StratumServer/Optimum/releases?per_page=15";
 const USER_AGENT: &str = "AlegacyLauncher";
 const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
@@ -82,6 +83,21 @@ pub struct OptimumManifest {
 pub struct ResolvedRelease {
     pub manifest: OptimumManifest,
     pub archive_url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MirrorIndex {
+    #[serde(default)]
+    entries: Vec<MirrorEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MirrorEntry {
+    rid: String,
+    manifest: OptimumManifest,
+    archive_url: String,
 }
 
 #[derive(Deserialize)]
@@ -186,7 +202,65 @@ fn http_agent() -> ureq::Agent {
         .build()
 }
 
-/// Находит последний релиз Optimum на GitHub, чей `optimum-manifest-<rid>.json` поддерживает `game_version`.
+fn find_in_mirror_index(index: &MirrorIndex, target_rid: &str, game_version: &str) -> Option<ResolvedRelease> {
+    index
+        .entries
+        .iter()
+        .find(|e| {
+            e.rid.eq_ignore_ascii_case(target_rid)
+                && e.manifest.supported_game_versions.iter().any(|v| v == game_version)
+        })
+        .map(|e| ResolvedRelease {
+            manifest: e.manifest.clone(),
+            archive_url: e.archive_url.clone(),
+        })
+}
+
+fn find_release_via_mirror(agent: &ureq::Agent, game_version: &str) -> Result<Option<ResolvedRelease>, String> {
+    let resp = agent
+        .get(MIRROR_INDEX_URL)
+        .call()
+        .map_err(|e| format!("Не удалось загрузить зеркало Optimum: {e}"))?;
+    let index: MirrorIndex = serde_json::from_reader(resp.into_reader())
+        .map_err(|e| format!("Некорректный ответ зеркала Optimum: {e}"))?;
+    Ok(find_in_mirror_index(&index, rid(), game_version))
+}
+
+fn find_release_via_github(agent: &ureq::Agent, game_version: &str) -> Result<Option<ResolvedRelease>, String> {
+    let resp = agent
+        .get(RELEASES_API)
+        .set("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| format!("Не удалось получить список релизов Optimum: {e}"))?;
+    let releases: Vec<GhRelease> = serde_json::from_reader(resp.into_reader())
+        .map_err(|e| format!("Некорректный ответ GitHub API: {e}"))?;
+
+    let manifest_name = format!("optimum-manifest-{}.json", rid());
+    for rel in releases.into_iter().filter(|r| !r.draft && !r.prerelease) {
+        let Some(manifest_asset) = rel.assets.iter().find(|a| a.name == manifest_name) else {
+            continue;
+        };
+        let Ok(resp) = agent.get(&manifest_asset.browser_download_url).call() else {
+            continue;
+        };
+        let Ok(manifest) = serde_json::from_reader::<_, OptimumManifest>(resp.into_reader()) else {
+            continue;
+        };
+        if manifest.supported_game_versions.iter().any(|v| v == game_version) {
+            let Some(archive_asset) = rel.assets.iter().find(|a| a.name == manifest.archive.filename) else {
+                continue;
+            };
+            return Ok(Some(ResolvedRelease {
+                manifest,
+                archive_url: archive_asset.browser_download_url.clone(),
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// Находит последний релиз Optimum для `game_version`: сначала через зеркало на `alegacy.online`,
+/// а при его недоступности (или отсутствии нужной версии) — через официальный GitHub Releases API.
 pub fn find_release_for_version(game_version: &str, force_refresh: bool) -> Result<Option<ResolvedRelease>, String> {
     if !supported_platform() {
         return Ok(None);
@@ -204,38 +278,15 @@ pub fn find_release_for_version(game_version: &str, force_refresh: bool) -> Resu
     }
 
     let agent = http_agent();
-    let resp = agent
-        .get(RELEASES_API)
-        .set("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| format!("Не удалось получить список релизов Optimum: {e}"))?;
-    let releases: Vec<GhRelease> = serde_json::from_reader(resp.into_reader())
-        .map_err(|e| format!("Некорректный ответ GitHub API: {e}"))?;
-
-    let manifest_name = format!("optimum-manifest-{}.json", rid());
-    let mut found: Option<ResolvedRelease> = None;
-
-    for rel in releases.into_iter().filter(|r| !r.draft && !r.prerelease) {
-        let Some(manifest_asset) = rel.assets.iter().find(|a| a.name == manifest_name) else {
-            continue;
-        };
-        let Ok(resp) = agent.get(&manifest_asset.browser_download_url).call() else {
-            continue;
-        };
-        let Ok(manifest) = serde_json::from_reader::<_, OptimumManifest>(resp.into_reader()) else {
-            continue;
-        };
-        if manifest.supported_game_versions.iter().any(|v| v == game_version) {
-            let Some(archive_asset) = rel.assets.iter().find(|a| a.name == manifest.archive.filename) else {
-                continue;
-            };
-            found = Some(ResolvedRelease {
-                manifest,
-                archive_url: archive_asset.browser_download_url.clone(),
-            });
-            break;
-        }
-    }
+    let found = match find_release_via_mirror(&agent, game_version) {
+        Ok(Some(rel)) => Some(rel),
+        Ok(None) => match find_release_via_github(&agent, game_version) {
+            Ok(rel) => rel,
+            Err(_) => None,
+        },
+        Err(mirror_err) => find_release_via_github(&agent, game_version)
+            .map_err(|gh_err| format!("{mirror_err}; {gh_err}"))?,
+    };
 
     let mut guard = RELEASE_CACHE.lock().unwrap();
     let map = guard.get_or_insert_with(HashMap::new);
@@ -962,6 +1013,29 @@ mod tests {
         fs::write(dir.join("assets/game/lang/ru.json"), b"vanilla-lang").unwrap();
         fs::write(dir.join("assets/game/lang/en.json"), b"vanilla-en").unwrap();
         fs::write(dir.join("assets/survival/block.json"), b"{}").unwrap();
+    }
+
+    #[test]
+    fn matches_release_in_mirror_index_by_rid_and_version() {
+        let raw = r#"{
+            "entries": [
+                {
+                    "rid": "win-x64",
+                    "manifest": {
+                        "optimumVersion": "0.4.11",
+                        "supportedGameVersions": ["1.22.7"],
+                        "archive": { "filename": "Optimum-v0.4.11-win-x64-overlay.tar.gz", "size": 100, "sha256": "sha256:abc" }
+                    },
+                    "archiveUrl": "https://alegacy.online/launcher/optimum/Optimum-v0.4.11-win-x64-overlay.tar.gz"
+                }
+            ]
+        }"#;
+        let idx: MirrorIndex = serde_json::from_str(raw).unwrap();
+        let hit = find_in_mirror_index(&idx, "win-x64", "1.22.7").unwrap();
+        assert_eq!(hit.manifest.optimum_version, "0.4.11");
+        assert!(hit.archive_url.starts_with("https://alegacy.online/launcher/optimum/"));
+        assert!(find_in_mirror_index(&idx, "linux-x64", "1.22.7").is_none());
+        assert!(find_in_mirror_index(&idx, "win-x64", "1.22.8").is_none());
     }
 
     #[test]
